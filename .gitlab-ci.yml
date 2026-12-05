@@ -56,6 +56,10 @@ include:
   - project: 'libretro-infrastructure/ci-templates'
     file: '/tvos-cmake.yml'
 
+  # Nintendo Switch 2
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/libounce-cmake.yml'
+
   #################################### MISC ##################################
 
 # Stages for building
@@ -143,3 +147,9 @@ libretro-build-tvos-arm64:
     - .core-defs
   variables:
     MINVER: "14.0"
+
+# Nintendo Switch 2
+libretro-build-libounce-aarch64:
+  extends:
+    - .libretro-libounce-cmake-aarch64
+    - .core-defs
