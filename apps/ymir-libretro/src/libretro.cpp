@@ -131,9 +131,40 @@ static struct retro_core_option_v2_definition option_definitions[] = {
             {"dram_32mbit", "4 MB DRAM Expansion"},
             {"rom_kof95", "ROM: King of Fighters '95"},
             {"rom_ultraman", "ROM: Ultraman"},
+            {"backup", "Backup RAM Cartridge"},
             {nullptr, nullptr},
         },
         "auto",
+    },
+    {
+        "ymir_auto_backup_cart",
+        "Auto: Backup RAM Cartridge Fallback",
+        "Auto: Backup RAM Cartridge Fallback",
+        "When Cartridge is 'Auto' and the game needs no other cartridge, insert the Backup RAM cartridge.",
+        nullptr,
+        "system",
+        {
+            {"enabled", nullptr},
+            {"disabled", nullptr},
+            {nullptr, nullptr},
+        },
+        "enabled",
+    },
+    {
+        "ymir_backup_cart_size",
+        "Backup RAM Cartridge Size",
+        "Backup RAM Cartridge Size",
+        "Size of the Backup RAM cartridge. One cartridge is shared by all games, saved in the save directory as 'bup-ext-<size>M.bin' like standalone Ymir (e.g. 'bup-ext-32M.bin'); each size has its own file. Takes effect when content is loaded.",
+        nullptr,
+        "system",
+        {
+            {"32mbit", "4 MB (32 Mbit)"},
+            {"16mbit", "2 MB (16 Mbit)"},
+            {"8mbit", "1 MB (8 Mbit)"},
+            {"4mbit", "512 KB (4 Mbit)"},
+            {nullptr, nullptr},
+        },
+        "32mbit",
     },
     // --- Video ---
     {
@@ -337,6 +368,11 @@ static struct {
     // Paths
     std::string system_dir;
     std::string save_dir;
+
+    // External backup RAM cartridge file (empty path when not in use)
+    std::string bup_cart_path;
+    std::vector<uint8_t> bup_cart_saved; // contents last read from or written to the file
+    unsigned bup_cart_check_frames = 0;
 
     // Video standard (cached for retro_get_system_av_info / retro_get_region)
     bool is_pal = false;
@@ -756,6 +792,82 @@ static bool load_rom_cartridge(const char *filename, const ymir::db::ROMCartInfo
     return true;
 }
 
+// Backup RAM cartridge: one cartridge shared by all games, stored raw in the save directory as
+// "bup-ext-<Mbit>M.bin" (the standalone Ymir default name, e.g. "bup-ext-32M.bin").
+static ymir::bup::BackupMemory *get_backup_cartridge_memory() {
+    if (!core.saturn)
+        return nullptr;
+    auto *cart = core.saturn->GetCartridge().As<ymir::cart::CartType::BackupMemory>();
+    if (!cart)
+        return nullptr;
+    // GetBackupMemory() returns the cartridge's own ymir::bup::BackupMemory instance
+    return static_cast<ymir::bup::BackupMemory *>(&cart->GetBackupMemory());
+}
+
+static void insert_backup_cartridge() {
+    const auto size_str = get_variable("ymir_backup_cart_size");
+    unsigned mbit = 32;
+    auto bup_size = ymir::bup::BackupMemorySize::_32Mbit;
+    if (size_str == "16mbit") {
+        mbit = 16;
+        bup_size = ymir::bup::BackupMemorySize::_16Mbit;
+    } else if (size_str == "8mbit") {
+        mbit = 8;
+        bup_size = ymir::bup::BackupMemorySize::_8Mbit;
+    } else if (size_str == "4mbit") {
+        mbit = 4;
+        bup_size = ymir::bup::BackupMemorySize::_4Mbit;
+    }
+    const size_t size = size_t(mbit) * 1024 * 1024 / 8;
+
+    core.bup_cart_path.clear();
+    core.bup_cart_saved.clear();
+    if (!core.save_dir.empty())
+        core.bup_cart_path = vfs::Join(core.save_dir, "bup-ext-" + std::to_string(mbit) + "M.bin");
+
+    ymir::bup::BackupMemory bup;
+    bup.CreateInMemory(bup_size);
+
+    if (!core.bup_cart_path.empty()) {
+        if (auto data = vfs::ReadFile(core.bup_cart_path)) {
+            if (data->size() == size) {
+                std::memcpy(bup.Data(), data->data(), size);
+                LOG(RETRO_LOG_INFO, "[Ymir] Loaded backup RAM cartridge: %s\n", core.bup_cart_path.c_str());
+            } else {
+                LOG(RETRO_LOG_WARN,
+                    "[Ymir] Backup RAM cartridge file %s has the wrong size (%zu bytes, expected %zu); "
+                    "using a blank cartridge and leaving the file untouched\n",
+                    core.bup_cart_path.c_str(), data->size(), size);
+                core.bup_cart_path.clear();
+            }
+        }
+    }
+    if (!core.bup_cart_path.empty())
+        core.bup_cart_saved.assign(bup.Data(), bup.Data() + size);
+
+    core.saturn->InsertCartridge<ymir::cart::BackupMemoryCartridge>(std::move(bup));
+    core.bup_cart_check_frames = 0;
+    LOG(RETRO_LOG_INFO, "[Ymir] Inserted %u Mbit backup RAM cartridge\n", mbit);
+}
+
+// Writes the backup RAM cartridge to its file if the contents changed since the last read or write.
+static void flush_backup_cartridge() {
+    if (core.bup_cart_path.empty())
+        return;
+    auto *bup = get_backup_cartridge_memory();
+    if (!bup || !bup->Data() || bup->Size() != core.bup_cart_saved.size())
+        return;
+    const uint8_t *data = bup->Data();
+    if (std::memcmp(data, core.bup_cart_saved.data(), core.bup_cart_saved.size()) == 0)
+        return;
+    if (vfs::WriteFile(core.bup_cart_path, std::span<const uint8_t>(data, core.bup_cart_saved.size()))) {
+        std::memcpy(core.bup_cart_saved.data(), data, core.bup_cart_saved.size());
+        LOG(RETRO_LOG_DEBUG, "[Ymir] Saved backup RAM cartridge: %s\n", core.bup_cart_path.c_str());
+    } else {
+        LOG(RETRO_LOG_ERROR, "[Ymir] Failed to save backup RAM cartridge: %s\n", core.bup_cart_path.c_str());
+    }
+}
+
 // ROM cart filenames to search for (same as standalone)
 static constexpr const char *kKOF95Files[] = {"mpr-18811-mx.ic1", nullptr};
 static constexpr const char *kUltramanFiles[] = {"mpr-19367-mx.ic1", nullptr};
@@ -767,6 +879,14 @@ static void configure_cartridge(const ymir::db::GameInfo *game_info) {
     ymir::db::Cartridge db_cart = ymir::db::Cartridge::None;
     if (game_info)
         db_cart = game_info->GetCartridge();
+
+    core.bup_cart_path.clear();
+    core.bup_cart_saved.clear();
+
+    if (cart_str == "backup") {
+        insert_backup_cartridge();
+        return;
+    }
 
     if (cart_str == "none") {
         core.saturn->RemoveCartridge();
@@ -823,6 +943,13 @@ static void configure_cartridge(const ymir::db::GameInfo *game_info) {
                 if (load_rom_cartridge(*f, ymir::db::kUltramanROMInfo))
                     return;
             LOG(RETRO_LOG_WARN, "[Ymir] Auto: Ultraman ROM cart needed but not found\n");
+            break;
+        case ymir::db::Cartridge::BackupRAM:
+            insert_backup_cartridge();
+            break;
+        case ymir::db::Cartridge::None:
+            if (get_variable("ymir_auto_backup_cart") != "disabled")
+                insert_backup_cartridge();
             break;
         default:
             break;
@@ -1373,6 +1500,9 @@ RETRO_API bool retro_load_game_special(unsigned, const struct retro_game_info *,
 }
 
 RETRO_API void retro_unload_game(void) {
+    flush_backup_cartridge();
+    core.bup_cart_path.clear();
+    core.bup_cart_saved.clear();
     core.saturn.reset();
     core.reusable_state.reset();
     core.audio_buffer.clear();
@@ -1429,6 +1559,16 @@ RETRO_API void retro_run(void) {
     if (!core.audio_buffer.empty()) {
         core.audio_batch_cb(core.audio_buffer.data(),
                             core.audio_buffer.size() / 2);
+    }
+
+    // Save the backup RAM cartridge about once per second when its contents change.
+    // Skipped on run-ahead/preemptive frames, which are re-emulated and have video and audio disabled.
+    if (!core.bup_cart_path.empty() && ++core.bup_cart_check_frames >= 60) {
+        int av_enable = 3;
+        if (!core.env_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) || (av_enable & 1)) {
+            core.bup_cart_check_frames = 0;
+            flush_backup_cartridge();
+        }
     }
 }
 
