@@ -107,6 +107,8 @@ void SCSP::Reset(bool hard) {
     m_kyonex = false;
     m_kyonexExecute = false;
 
+    m_suppressSlotEnd = false;
+
     m_masterVolume = 0;
     m_mem4MB = false;
     m_dac18Bits = false;
@@ -137,8 +139,11 @@ void SCSP::Reset(bool hard) {
 
     // Clear write queue
     ThreadEvent dummy;
-    while (m_threadEventQueue.try_dequeue(m_ctokThreadEventQueue, dummy)) {
+    while (m_threadEventQueue.try_dequeue_from_producer(m_ptokThreadEventQueue, dummy)) {
     }
+    m_eventsEnqueued = 0;
+    m_targetSlotStep.store(0, std::memory_order_release);
+    EnqueueEvent(ThreadEvent::Reset());
 
     m_scspInterruptLevel = false;
     m_lastSCSPInterruptLevel = false;
@@ -252,6 +257,7 @@ void SCSP::SetDebugTracing(bool enable) {
 
 uint32 SCSP::ReceiveCDDA(std::span<uint8, 2352> data) {
     if (m_threadedSCSP) {
+        SyncSCSPThread();
         m_cddaMutex.lock();
     }
     util::ScopeGuard sgUnlock{[&] {
@@ -418,6 +424,7 @@ void SCSP::DumpDSPRegs(std::ostream &out) const {
 }
 
 void SCSP::SetCPUEnabled(bool enabled) {
+    SyncSCSPThread();
     if (m_m68kEnabled != enabled) {
         devlog::info<grp::base>("MC68EC00 processor {}", (enabled ? "enabled" : "disabled"));
         if (enabled) {
@@ -446,6 +453,8 @@ void SCSP::SaveState(savestate::SCSPSaveState &state) const {
 
     state.KYONEX = m_kyonex;
     state.KYONEXExec = m_kyonexExecute;
+
+    state.suppressSlotEnd = m_suppressSlotEnd;
 
     state.MVOL = m_masterVolume;
     state.DAC18B = m_dac18Bits;
@@ -557,6 +566,8 @@ void SCSP::LoadState(const savestate::SCSPSaveState &state) {
     m_kyonex = state.KYONEX;
     m_kyonexExecute = state.KYONEXExec;
 
+    m_suppressSlotEnd = state.suppressSlotEnd;
+
     m_masterVolume = state.MVOL & 0xF;
     m_dac18Bits = state.DAC18B;
     m_mem4MB = state.MEM4MB;
@@ -606,8 +617,11 @@ void SCSP::LoadState(const savestate::SCSPSaveState &state) {
 
     // Clear write queue
     ThreadEvent dummy;
-    while (m_threadEventQueue.try_dequeue(m_ctokThreadEventQueue, dummy)) {
+    while (m_threadEventQueue.try_dequeue_from_producer(m_ptokThreadEventQueue, dummy)) {
     }
+    m_eventsEnqueued = 0;
+    m_targetSlotStep.store(0, std::memory_order_release);
+    EnqueueEvent(ThreadEvent::Reset());
 
     m_scspInterruptLevel = (m_scuPendingInterrupts & m_scuEnabledInterrupts) != 0;
     m_lastSCSPInterruptLevel = m_scspInterruptLevel;
@@ -624,7 +638,7 @@ void SCSP::OnSlotTickEvent(core::EventContext &eventContext, void *userContext) 
     if constexpr (threaded) {
         scsp.TickSlotsThreaded<stepShift>();
     } else {
-        scsp.TickSlots<stepShift, debug>();
+        scsp.TickSlots<stepShift, debug, false>();
     }
     eventContext.Reschedule(kCyclesPerSlot << stepShift);
 }
@@ -649,18 +663,18 @@ void SCSP::OnTransitionalTickEvent(core::EventContext &eventContext, void *userC
     // Check if the slot counter is aligned
     auto &scsp = *static_cast<SCSP *>(userContext);
     if ((scsp.m_currSlot & kSlotIndexMask) == 0) {
-        // Aligned; switch to the bigger tick event
+        // Aligned; switch to the bigger tick event and run it right away
         if constexpr (newStepShift == 5u) {
             scsp.m_scheduler.SetEventCallback(scsp.m_sampleTickEvent, &scsp, OnSampleTickEvent<debug, threaded>);
-            eventContext.Reschedule(kCyclesPerSample);
+            OnSampleTickEvent<debug, threaded>(eventContext, userContext);
         } else {
             scsp.m_scheduler.SetEventCallback(scsp.m_sampleTickEvent, &scsp,
                                               OnSlotTickEvent<newStepShift, debug, threaded>);
-            eventContext.Reschedule(kCyclesPerSlot << newStepShift);
+            OnSlotTickEvent<newStepShift, debug, threaded>(eventContext, userContext);
         }
     } else {
         // Not yet aligned; continue ticking slots one by one
-        scsp.TickSlots<0, debug>();
+        scsp.TickSlots<0, debug, threaded>();
         eventContext.Reschedule(kCyclesPerSlot);
     }
 }
@@ -676,52 +690,26 @@ void SCSP::SetStepGranularity(uint32 granularity) {
             const uint64 newTarget = target - (kCyclesPerSlot << m_stepGranularity) + (kCyclesPerSlot << granularity);
             m_scheduler.ScheduleAt(m_sampleTickEvent, newTarget);
 
-            if (!m_threadedSCSP) {
-                core::Scheduler::EventCallback callback;
-                switch (granularity) {
-                case 0u: callback = GetSlotTickEvent<0u, false>(); break;
-                case 1u:
-                    callback =
-                        (m_currSlot & 0x1) ? GetTransitionalTickEvent<1u, false>() : GetSlotTickEvent<1u, false>();
-                    break;
-                case 2u:
-                    callback =
-                        (m_currSlot & 0x3) ? GetTransitionalTickEvent<2u, false>() : GetSlotTickEvent<2u, false>();
-                    break;
-                case 3u:
-                    callback =
-                        (m_currSlot & 0x7) ? GetTransitionalTickEvent<3u, false>() : GetSlotTickEvent<3u, false>();
-                    break;
-                case 4u:
-                    callback =
-                        (m_currSlot & 0xF) ? GetTransitionalTickEvent<4u, false>() : GetSlotTickEvent<4u, false>();
-                    break;
-                default: util::unreachable();
-                }
-                m_scheduler.SetEventCallback(m_sampleTickEvent, this, callback);
+            core::Scheduler::EventCallback callback;
+            switch (granularity) {
+            case 0u: callback = GetSlotTickEvent<0u>(); break;
+            case 1u: callback = (m_currSlot & 0x1) ? GetTransitionalTickEvent<1u>() : GetSlotTickEvent<1u>(); break;
+            case 2u: callback = (m_currSlot & 0x3) ? GetTransitionalTickEvent<2u>() : GetSlotTickEvent<2u>(); break;
+            case 3u: callback = (m_currSlot & 0x7) ? GetTransitionalTickEvent<3u>() : GetSlotTickEvent<3u>(); break;
+            case 4u: callback = (m_currSlot & 0xF) ? GetTransitionalTickEvent<4u>() : GetSlotTickEvent<4u>(); break;
+            default: util::unreachable();
             }
+            m_scheduler.SetEventCallback(m_sampleTickEvent, this, callback);
         } else {
             // Going from smaller to larger steps requires the slot counter to be realigned.
             // Luckily, we don't need to reschedule it.
-            if (!m_threadedSCSP) {
-                switch (granularity) {
-                case 1u:
-                    m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<1u, false>());
-                    break;
-                case 2u:
-                    m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<2u, false>());
-                    break;
-                case 3u:
-                    m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<3u, false>());
-                    break;
-                case 4u:
-                    m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<4u, false>());
-                    break;
-                case 5u:
-                    m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<5u, false>());
-                    break;
-                default: util::unreachable();
-                }
+            switch (granularity) {
+            case 1u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<1u>()); break;
+            case 2u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<2u>()); break;
+            case 3u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<3u>()); break;
+            case 4u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<4u>()); break;
+            case 5u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<5u>()); break;
+            default: util::unreachable();
             }
         }
         m_stepGranularity = granularity;
@@ -729,17 +717,13 @@ void SCSP::SetStepGranularity(uint32 granularity) {
 }
 
 void SCSP::UpdateStepFunction() {
-    if (m_threadedSCSP) {
-        m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetSampleTickEvent<true>());
-        return;
-    }
     switch (m_stepGranularity) {
-    case 0u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetSlotTickEvent<0u, false>()); break;
-    case 1u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<1u, false>()); break;
-    case 2u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<2u, false>()); break;
-    case 3u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<3u, false>()); break;
-    case 4u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<4u, false>()); break;
-    case 5u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<5u, false>()); break;
+    case 0u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetSlotTickEvent<0u>()); break;
+    case 1u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<1u>()); break;
+    case 2u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<2u>()); break;
+    case 3u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<3u>()); break;
+    case 4u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<4u>()); break;
+    case 5u: m_scheduler.SetEventCallback(m_sampleTickEvent, this, GetTransitionalTickEvent<5u>()); break;
     default: util::unreachable();
     }
 }
@@ -889,11 +873,11 @@ void SCSP::ExecuteDMA() {
     }
 }
 
-template <uint32 stepShift, bool debug>
+template <uint32 stepShift, bool debug, bool threaded>
 FORCE_INLINE void SCSP::TickSlots() {
     RunM68K(kM68KCyclesPerSlot << stepShift);
-    ProcessMidiInputQueue<false>();
-    StepSlots<stepShift, false>();
+    ProcessMidiInputQueue<threaded>();
+    StepSlots<stepShift, threaded>();
 }
 
 template <bool debug, bool threaded>
@@ -1214,11 +1198,7 @@ FORCE_INLINE void SCSP::SlotProcessStep2_3(Slot &slot) {
 }
 
 FORCE_INLINE void SCSP::SlotProcessStep2_4(Slot &slot) {
-    if (slot.soundSource == Slot::SoundSource::SoundRAM && !slot.active) {
-        return;
-    }
-
-    slot.IncrementSampleCounter();
+    slot.IncrementSampleCounter(m_suppressSlotEnd);
 }
 
 FORCE_INLINE void SCSP::SlotProcessStep3_2(Slot &slot) {
@@ -1391,52 +1371,141 @@ SCSP::Probe::Probe(SCSP &scsp)
 void SCSP::SCSPThreadLoop() {
     util::SetCurrentThreadName("SCSP thread");
 
+    uint32 currGranularity = m_stepGranularity;
+    uint64 currStep = m_currSlotStep.load(std::memory_order_acquire);
+
     std::array<ThreadEvent, 64> events{};
 
-    while (m_threadRunning) {
-        const size_t numEvents =
-            m_threadEventQueue.wait_dequeue_bulk(m_ctokThreadEventQueue, events.begin(), events.size());
-        for (size_t i = 0; i < numEvents; ++i) {
-            const auto &evt = events[i];
-
-            switch (evt.type) {
-            case ThreadEvent::Type::Write: //
-            {
-                const bool isReg = (evt.write.address >= 0x5B0'0000);
-                if (isReg) {
-                    if (evt.write.size == 1) {
-                        WriteReg<uint8, SCSPAccessType::SCU>(evt.write.address & 0xFFF,
-                                                             static_cast<uint8>(evt.write.value));
-                    } else {
-                        WriteReg<uint16, SCSPAccessType::SCU>(evt.write.address & 0xFFF,
-                                                              static_cast<uint16>(evt.write.value));
-                    }
-                } else {
-                    if (evt.write.size == 1) {
-                        WriteWRAM<uint8>(evt.write.address & 0x7FFFF, static_cast<uint8>(evt.write.value));
-                    } else {
-                        WriteWRAM<uint16>(evt.write.address & 0x7FFFF, static_cast<uint16>(evt.write.value));
-                    }
-                }
-                break;
-            }
-
-            case ThreadEvent::Type::Sample:
+    // Processes samples/substeps up to the given slot step
+    auto catchUp = [&](uint64 tgtStep) {
+        while (currStep < tgtStep) {
+            const uint64 delta = tgtStep - currStep;
+            if (delta >= 32u && m_currSlot == 0u && currGranularity >= 5) {
                 // Process one sample
                 if (m_debugTracing) {
                     TickSample<true, true>();
                 } else {
                     TickSample<false, true>();
                 }
-                break;
-
-            case ThreadEvent::Type::Quit: m_threadRunning = false; break;
+                currStep += 32u;
+            } else if (delta >= 16u && ((m_currSlot & 0xF) == 0u) && currGranularity >= 4) {
+                if (m_debugTracing) {
+                    TickSlots<4u, true, true>();
+                } else {
+                    TickSlots<4u, false, true>();
+                }
+                currStep += 16u;
+            } else if (delta >= 8u && ((m_currSlot & 0x7) == 0u) && currGranularity >= 3) {
+                if (m_debugTracing) {
+                    TickSlots<3u, true, true>();
+                } else {
+                    TickSlots<3u, false, true>();
+                }
+                currStep += 8u;
+            } else if (delta >= 4u && ((m_currSlot & 0x3) == 0u) && currGranularity >= 2) {
+                if (m_debugTracing) {
+                    TickSlots<2u, true, true>();
+                } else {
+                    TickSlots<2u, false, true>();
+                }
+                currStep += 4u;
+            } else if (delta >= 2u && ((m_currSlot & 0x1) == 0u) && currGranularity >= 1) {
+                if (m_debugTracing) {
+                    TickSlots<1u, true, true>();
+                } else {
+                    TickSlots<1u, false, true>();
+                }
+                currStep += 2u;
+            } else {
+                if (m_debugTracing) {
+                    TickSlots<0u, true, true>();
+                } else {
+                    TickSlots<0u, false, true>();
+                }
+                currStep += 1u;
             }
+        }
+    };
 
-            m_eventsProcessed.fetch_add(1, std::memory_order_release);
-            m_eventsProcessed.notify_all();
+    while (m_threadRunning) {
+        const uint64 seq = m_wakeSeq.load(std::memory_order_acquire);
+
+        // Process all enqueued events, each at the point in time it happened
+        while (true) {
+            const size_t numEvents = m_threadEventQueue.try_dequeue_bulk_from_producer(m_ptokThreadEventQueue,
+                                                                                       events.begin(), events.size());
+            if (numEvents == 0) {
+                break;
+            }
+            for (size_t i = 0; i < numEvents; ++i) {
+                const auto &evt = events[i];
+
+                switch (evt.type) {
+                case ThreadEvent::Type::Reset:
+                    currStep = 0;
+                    m_currSlotStep = 0;
+                    m_eventsProcessed.store(0, std::memory_order_release);
+                    break;
+                case ThreadEvent::Type::Write: //
+                {
+                    catchUp(evt.step);
+                    if (evt.write.address >= 0x5B0'0000) {
+                        if (evt.write.size == 1) {
+                            WriteReg<uint8, SCSPAccessType::SCU>(evt.write.address & 0xFFF,
+                                                                 static_cast<uint8>(evt.write.value));
+                        } else {
+                            WriteReg<uint16, SCSPAccessType::SCU>(evt.write.address & 0xFFF,
+                                                                  static_cast<uint16>(evt.write.value));
+                        }
+                    } else {
+                        if (evt.write.size == 1) {
+                            WriteWRAM<uint8>(evt.write.address & 0x7FFFF, static_cast<uint8>(evt.write.value));
+                        } else {
+                            WriteWRAM<uint16>(evt.write.address & 0x7FFFF, static_cast<uint16>(evt.write.value));
+                        }
+                    }
+                    break;
+                }
+
+                case ThreadEvent::Type::Quit: m_threadRunning = false; break;
+                }
+
+                m_eventsProcessed.fetch_add(1, std::memory_order_release);
+                m_eventsProcessed.notify_all();
+            }
+        }
+
+        // Process the remaining samples/substeps
+        catchUp(m_targetSlotStep.load(std::memory_order_acquire));
+        m_currSlotStep.store(currStep, std::memory_order_release);
+        m_currSlotStep.notify_all();
+
+        const uint32 newGranularity = m_stepGranularity;
+        if (currGranularity != newGranularity && (m_currSlot & ((1u << newGranularity) - 1u)) == 0) {
+            currGranularity = newGranularity;
+        }
+
+        if (m_threadRunning) {
+            WaitForSCSPWork(seq);
         }
     }
+}
+
+void SCSP::WakeSCSPThread() {
+    m_wakeSeq.fetch_add(1, std::memory_order_release);
+    m_wakeSeq.notify_one();
+}
+
+void SCSP::WaitForSCSPWork(uint32 seq) {
+    // Spin-wait to avoid the expensive wait if possible
+    static constexpr int kSpinCount = 1200;
+    for (int i = 0; i < kSpinCount; ++i) {
+        if (m_wakeSeq.load(std::memory_order_acquire) != seq) {
+            return;
+        }
+        std::this_thread::yield();
+    }
+    m_wakeSeq.wait(seq, std::memory_order_acquire);
 }
 
 void SCSP::SyncSCSPThread() {
@@ -1444,10 +1513,16 @@ void SCSP::SyncSCSPThread() {
         return;
     }
 
-    uint64 target = m_eventsProcessed.load();
+    uint64 target = m_eventsProcessed.load(std::memory_order_acquire);
     while (target != m_eventsEnqueued) {
         m_eventsProcessed.wait(target, std::memory_order_acquire);
         target = m_eventsProcessed.load(std::memory_order_acquire);
+    }
+
+    target = m_currSlotStep.load(std::memory_order_acquire);
+    while (target != m_targetSlotStep.load(std::memory_order_acquire)) {
+        m_currSlotStep.wait(target, std::memory_order_acquire);
+        target = m_currSlotStep.load(std::memory_order_acquire);
     }
 
     PollSCSPInterrupts();
@@ -1478,8 +1553,10 @@ void SCSP::EnqueueWrite(uint32 address, T value) {
 }
 
 void SCSP::EnqueueEvent(ThreadEvent &&event) {
+    event.step = m_targetSlotStep.load(std::memory_order_relaxed);
     ++m_eventsEnqueued;
     m_threadEventQueue.enqueue(m_ptokThreadEventQueue, std::move(event));
+    WakeSCSPThread();
 }
 
 template void SCSP::EnqueueWrite<uint8>(uint32 address, uint8 value);
@@ -1526,13 +1603,16 @@ template void SCSP::WriteRegBus<uint8>(uint32 address, uint8 value);
 template void SCSP::WriteRegBus<uint16>(uint32 address, uint16 value);
 
 void SCSP::TickSampleThreaded() {
-    EnqueueEvent(ThreadEvent::Sample());
+    m_targetSlotStep.fetch_add(32u, std::memory_order_acq_rel);
+    WakeSCSPThread();
     PollSCSPInterrupts();
 }
 
 template <uint32 stepShift>
 void SCSP::TickSlotsThreaded() {
-    util::unreachable();
+    m_targetSlotStep.fetch_add(1u << stepShift, std::memory_order_acq_rel);
+    WakeSCSPThread();
+    PollSCSPInterrupts();
 }
 
 template void SCSP::TickSlotsThreaded<0>();

@@ -56,6 +56,7 @@ static const bool exclusiveMonitor = BitTest(g_commonParams.displayParams, 5);
 static const uint cramMode = BitExtract(g_commonParams.displayParams, 6, 2);
 static const bool hiResH = BitExtract(g_commonParams.displayParams, 10, 3) & 2;
 static const bool normalTVMode = BitExtract(g_commonParams.displayParams, 10, 3) < 2;
+static const bool firstInterlacedFrame = BitTest(g_commonParams.displayParams, 17);
 
 static const bool colorGradEnable = BitTest(g_commonParams.layerParams, 28);
 
@@ -64,6 +65,10 @@ static const bool transparentMeshes = BitTest(g_commonParams.enhancements, 1);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Utilities
+
+bool IsInterlaced() {
+    return interlaceMode >= kInterlaceModeSingleDensity && !exclusiveMonitor;
+}
 
 uint GetLoResInputX(uint x) {
     if (hiResH) {
@@ -74,7 +79,7 @@ uint GetLoResInputX(uint x) {
 }
 
 uint GetLoResInputY(uint y) {
-    if (deinterlace && interlaceMode >= kInterlaceModeSingleDensity && !exclusiveMonitor) {
+    if (((deinterlace && interlaceMode == kInterlaceModeSingleDensity) || interlaceMode == kInterlaceModeDoubleDensity) && !exclusiveMonitor) {
         return y >> 1u;
     } else {
         return y;
@@ -82,7 +87,7 @@ uint GetLoResInputY(uint y) {
 }
 
 uint GetOutputY(uint y) {
-    if (!deinterlace && interlaceMode >= kInterlaceModeSingleDensity && !exclusiveMonitor) {
+    if (!deinterlace && IsInterlaced()) {
         return (y << 1u) | oddField;
     } else {
         return y;
@@ -188,7 +193,11 @@ bool IsLineColorEnabled(uint layer, uint2 pos) {
 
 uint3 GetLineColor(uint layer, uint2 pos) {
     if (layer == kLayerRBG0 || (layer == kLayerNBG0_RBG1 && IsBGLayerEnabled(kBGLayerRBG1))) {
-        return g_rbgLineColorIn[uint3(GetLoResInputX(pos.x), GetLoResInputY(pos.y), layer - kLayerRBG0)].rgb;
+        uint y = pos.y;
+        if (deinterlace && IsInterlaced()) {
+            y >>= 1u;
+        }
+        return g_rbgLineColorIn[uint3(GetLoResInputX(pos.x), y, layer - kLayerRBG0)].rgb;
     }
     return g_lnclBackIn[GetLoResInputY(pos.y)].rgb;
 }
@@ -235,7 +244,7 @@ uint4 GetLayerOutput(uint layer, uint2 pos) {
         case kLayerNBG3:
             return g_layerIn[uint3(pos.xy, GetBGLayerIndex(layer))];
         case kLayerBack:
-            return g_lnclBackIn[GetLoResInputY(pos.y) + kMaxResV];
+            return g_lnclBackIn[GetLoResInputY(pos.y) + kMaxNormalResV];
         case kLayerLine:
             return g_lnclBackIn[GetLoResInputY(pos.y)];
         default:
@@ -267,7 +276,7 @@ uint3 Compose(uint2 basePos) {
         const bool borderColorMode = BitTest(g_commonParams.displayParams, 1);
         if (borderColorMode) {
             // Use back screen color
-            return g_lnclBackIn[GetLoResInputY(pos.y) + kMaxResV].rgb;
+            return g_lnclBackIn[GetLoResInputY(pos.y) + kMaxNormalResV].rgb;
         }
         return uint3(0, 0, 0);
     }
@@ -477,4 +486,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     const uint2 outCoord = uint2(drawCoord.x, GetOutputY(drawCoord.y));
     const uint3 outColor = Compose(drawCoord);
     g_compositeOut[outCoord] = float4(outColor / 255.0, 1.0f);
+    if (firstInterlacedFrame && !deinterlace && IsInterlaced()) {
+        g_compositeOut[uint2(outCoord.x, outCoord.y ^ 1u)] = float4(outColor / 255.0, 1.0f);
+    }
 }

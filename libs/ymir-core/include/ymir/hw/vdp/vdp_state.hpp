@@ -111,7 +111,7 @@ struct VDP2Memory {
     VDP2Memory(const VDP2Regs &regs)
         : regs(regs) {}
 
-    VDP2Memory operator=(const VDP2Memory &rhs) {
+    VDP2Memory &operator=(const VDP2Memory &rhs) {
         VRAM = rhs.VRAM;
         CRAM = rhs.CRAM;
         return *this;
@@ -880,9 +880,11 @@ struct VDPState {
             fbIndex.Reset();
         }
 
-        regs1.Reset();
+        regs1.Reset(hard);
         regs2.Reset();
-        state1.Reset();
+        if (hard) {
+            state1.Reset();
+        }
 
         HPhase = HorizontalPhase::Active;
         VPhase = VerticalPhase::Active;
@@ -920,9 +922,9 @@ struct VDPState {
 
         state.regs2.TVMD = regs2.ReadTVMD();
         state.regs2.EXTEN = regs2.ReadEXTEN<true>();
-        state.regs2.TVSTAT = regs2.ReadTVSTAT<true>();
+        state.regs2.TVSTAT = regs2.TVSTAT.u16;
         state.regs2.VRSIZE = regs2.ReadVRSIZE();
-        state.regs2.HCNT = regs2.ReadHCNT();
+        state.regs2.HCNT = regs2.HCNT;
         state.regs2.VCNT = regs2.VCNT;
         state.regs2.RAMCTL = regs2.ReadRAMCTL();
         state.regs2.CYCA0L = regs2.ReadCYCA0L();
@@ -1168,7 +1170,7 @@ struct VDPState {
         regs2.WriteEXTEN(state.regs2.EXTEN);
         regs2.WriteTVSTAT(state.regs2.TVSTAT);
         regs2.WriteVRSIZE(state.regs2.VRSIZE);
-        regs2.WriteHCNT(state.regs2.HCNT);
+        regs2.HCNT = state.regs2.HCNT;
         regs2.VCNT = state.regs2.VCNT;
         regs2.WriteRAMCTL(state.regs2.RAMCTL);
         regs2.WriteCYCA0L(state.regs2.CYCA0L);

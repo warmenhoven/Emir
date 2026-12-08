@@ -34,7 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <blockingconcurrentqueue.h>
+#include <concurrentqueue.h>
 #include <iosfwd>
 #include <mutex>
 #include <optional>
@@ -238,6 +238,13 @@ private:
                               : OnTransitionalTickEvent<newStepShift, false, threaded>;
     }
 
+    // Retrieves a pointer to the transitional tick event processing function based on the current debug tracing mode.
+    template <uint32 newStepShift>
+    auto GetTransitionalTickEvent() {
+        return m_threadedSCSP ? GetTransitionalTickEvent<newStepShift, true>()
+                              : GetTransitionalTickEvent<newStepShift, false>();
+    }
+
     // Retrieves a pointer to the slot tick event processing function based on the current debug tracing mode.
     template <uint32 stepShift, bool threaded>
     auto GetSlotTickEvent() const {
@@ -245,10 +252,20 @@ private:
                               : OnSlotTickEvent<stepShift, false, threaded>;
     }
 
+    template <uint32 stepShift>
+    auto GetSlotTickEvent() const {
+        return m_threadedSCSP ? GetSlotTickEvent<stepShift, true>() : GetSlotTickEvent<stepShift, false>();
+    }
+
     // Retrieves a pointer to the sample tick event processing function based on the current debug tracing mode.
     template <bool threaded>
     auto GetSampleTickEvent() const {
         return m_debugTracing ? OnSampleTickEvent<true, threaded> : OnSampleTickEvent<false, threaded>;
+    }
+
+    // Retrieves a pointer to the sample tick event processing function based on the current debug tracing mode.
+    auto GetSampleTickEvent() const {
+        return m_threadedSCSP ? GetSampleTickEvent<true>() : GetSampleTickEvent<false>();
     }
 
     // Updates the step function for processing samples.
@@ -1082,6 +1099,10 @@ private:
     bool m_kyonex;        // (W) KYONEX - Key on execute
     bool m_kyonexExecute; // KYONEX currently being processed
 
+    // Whether to trigger the one-shot PCM bug.
+    // Slot N+1 with LPCTL=0 doesn't stop playing when slot N crosses the loop threshold and other specific conditions.
+    bool m_suppressSlotEnd;
+
     // --- Mixer Register ---
 
     uint32 m_masterVolume; // (W) MVOL - master volume adjustment after all audio processing
@@ -1148,7 +1169,7 @@ private:
     // -------------------------------------------------------------------------
     // Audio processing
 
-    template <uint32 stepShift, bool debug>
+    template <uint32 stepShift, bool debug, bool threaded>
     void TickSlots(); // Processes a single slot (16 SCSP cycles)
     template <bool debug, bool threaded>
     void TickSample(); // Processes a full sample (512 SCSP cycles)
@@ -1315,18 +1336,21 @@ private:
     };
 
     struct ThreadEvent {
-        enum class Type { Write, Sample, Quit };
+        enum class Type { Reset, Write, Quit };
 
         Type type;
-        WriteEvent write;
+        uint64 step = 0;
+        union {
+            WriteEvent write;
+        };
+
+        static ThreadEvent Reset() {
+            return ThreadEvent{.type = Type::Reset};
+        }
 
         static ThreadEvent Write(uint32 address, uint32 value, uint8 size) {
             return ThreadEvent{.type = Type::Write,
                                .write = WriteEvent{.address = address, .value = value, .size = size}};
-        }
-
-        static ThreadEvent Sample() {
-            return ThreadEvent{.type = Type::Sample};
         }
 
         static ThreadEvent Quit() {
@@ -1338,12 +1362,17 @@ private:
     std::atomic<bool> m_threadRunning = false;
     std::atomic<bool> m_threadedSCSP = false;
 
-    std::atomic<uint64> m_eventsProcessed = 0;
+    // Written by the emulator thread and read by the SCSP thread
+    alignas(64) std::atomic<uint32> m_wakeSeq = 0; // sequence
+    std::atomic<uint64> m_targetSlotStep = 0;
     uint64 m_eventsEnqueued = 0;
 
-    moodycamel::BlockingConcurrentQueue<ThreadEvent, ConcQueueTraits> m_threadEventQueue;
+    // Written by the SCSP thread and read by the emulator thread
+    alignas(64) std::atomic<uint64> m_eventsProcessed = 0;
+    std::atomic<uint64> m_currSlotStep = 0;
+
+    moodycamel::ConcurrentQueue<ThreadEvent, ConcQueueTraits> m_threadEventQueue;
     moodycamel::ProducerToken m_ptokThreadEventQueue{m_threadEventQueue};
-    moodycamel::ConsumerToken m_ctokThreadEventQueue{m_threadEventQueue};
 
     std::mutex m_cddaMutex;
     std::mutex m_midiQueueMutex;
@@ -1358,6 +1387,14 @@ private:
 
     // Forces the emulator thread to wait until the SCSP catches up.
     void SyncSCSPThread();
+
+    // Signals the SCSP thread that there is new work (events or slot steps).
+    // Must be called after the work has been published.
+    void WakeSCSPThread();
+
+    // Suspends the thread until new work arrives.
+    // seq is the work sequence number snapshotted at the start of a loop iteration.
+    void WaitForSCSPWork(uint32 seq);
 
     // Stops the SCSP thread if running and waits for it to finish.
     void StopSCSPThread();

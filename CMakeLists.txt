@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.28)
-project(Ymir VERSION 0.4.0)
+project(Ymir VERSION 0.4.2)
+
+# Workaround for a CMake issue involving Objective-C code: https://gitlab.kitware.com/cmake/cmake/-/work_items/24104
+if (APPLE)
+    enable_language(OBJC OBJCXX)
+endif ()
 
 # Disabling the GPU API builds ymir-core without hardware renderers and without their toolchain
 # requirements (DXC, spirv-cross, Vulkan, WIL).
@@ -50,15 +55,33 @@ if (Ymir_ENABLE_LIBRETRO)
     set(Ymir_LIBRARY_ONLY ON)
 endif ()
 
-## Feature flags
-## If ON, all feature flags will be enabled by default
-## All feature flags can be selectively overridden
-option(Ymir_FEATUREFLAG_DEFAULT "Enable all feature flags by default" ${Ymir_DEV_BUILD})
+## Version and build info
+if (DEFINED Ymir_VERSION_PRERELEASE AND NOT Ymir_VERSION_PRERELEASE STREQUAL "")
+    set(Ymir_VERSION "${Ymir_VERSION}-${Ymir_VERSION_PRERELEASE}")
+endif ()
+set (Ymir_LOCAL_BUILD OFF)
+if (Ymir_DEV_BUILD)
+    set(Ymir_VERSION "${Ymir_VERSION}-dev")
+    if (DEFINED Ymir_BUILD_TIMESTAMP)
+        set(Ymir_NIGHTLY_BUILD ON)
+    else ()
+        set(Ymir_NIGHTLY_BUILD OFF)
+        set(Ymir_LOCAL_BUILD ON)
+    endif ()
+    set(Ymir_STABLE_BUILD OFF)
+else ()
+    set(Ymir_STABLE_BUILD ON)
+endif ()
+if (DEFINED Ymir_VERSION_BUILD AND NOT Ymir_VERSION_BUILD STREQUAL "")
+    set(Ymir_VERSION "${Ymir_VERSION}+${Ymir_VERSION_BUILD}")
+endif ()
 
-## Selectively enable in-development features
+## Feature flags -- selectively enable in-development features
 ## Template:
-## option(Ymir_FF_[NAME] "[description]" ${Ymir_FEATUREFLAG_DEFAULT})
-option(Ymir_FF_HOST_CD_DRIVES "Enable support for reading discs from host drives" OFF)
+## option(Ymir_FF_[NAME] "[description]" [default-state])
+##   default state is a BOOL, usually OFF or ${Ymir_LOCAL_BUILD}
+option(Ymir_FF_HOST_CD_DRIVES "Enable support for reading discs from host drives" ${Ymir_LOCAL_BUILD})
+option(Ymir_FF_ENABLE_UNIMPL_GFX_BACKENDS "Enable unimplemented graphics backends" ${Ymir_LOCAL_BUILD})
 
 if (Ymir_LIBRARY_ONLY)
     message(STATUS "Ymir: Library-only build")
@@ -75,6 +98,7 @@ message(STATUS "Ymir: Update checks ${Ymir_ENABLE_UPDATE_CHECKS}")
 message(STATUS "Ymir: Feature flags:")
 #message(STATUS "- [Name]: ${Ymir_FF_[NAME]}")
 message(STATUS "- Host CD drives: ${Ymir_FF_HOST_CD_DRIVES}")
+message(STATUS "- Unimplemented graphics backends: ${Ymir_FF_ENABLE_UNIMPL_GFX_BACKENDS}")
 
 # Create Universal Binary on MacOS
 #if (APPLE)

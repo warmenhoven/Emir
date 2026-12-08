@@ -210,6 +210,7 @@ struct Direct3D12GraphicsContext::Impl {
         std::atomic<ID3D12Fence *> computeFence; // Compute fence to be waited on
         std::atomic<UINT64> computeFenceValue;   // Value to wait for
         std::atomic<UINT64> graphicsFenceValue;  // Graphics fence value on which this frame is being used
+        UINT64 lastComputeFenceValue = 0;
     };
     std::array<DisplayFrameContext, kFrameCount + 1> displayFrames;
 
@@ -1670,16 +1671,23 @@ struct Direct3D12GraphicsContext::Impl {
             return std::nullopt;
         }
         DisplayFrameContext &frameCtx = displayFrames[frameIndex];
-        const UINT64 graphicsFenceValue = GetCurrentFrameContext().fenceValue;
-        const bool changed = frameCtx.graphicsFenceValue.load(std::memory_order_acquire) != graphicsFenceValue;
-        frameCtx.graphicsFenceValue = graphicsFenceValue;
+        frameCtx.graphicsFenceValue = GetCurrentFrameContext().fenceValue;
 
         TextureInstance *texture = GetTexture(frameCtx.textureID);
         if (texture == nullptr) {
             return std::nullopt; // Shouldn't happen
         }
 
+        const UINT64 computeFenceValue = frameCtx.computeFenceValue.load(std::memory_order_acquire);
+        const bool changed = computeFenceValue != frameCtx.lastComputeFenceValue;
+        frameCtx.lastComputeFenceValue = computeFenceValue;
+
+        // Wait for compute fence
+        assert(frameCtx.computeFence != nullptr);
+        cmdQueue->Wait(frameCtx.computeFence, frameCtx.computeFenceValue);
+
         // Download texture to readback buffer if changed
+        // TODO: mark dirty, copy on screenshot requests only
         if (changed) {
             // Transition texture to copy source
             if (auto *enhCmdList = GetCommandListForEnhancedBarriers(cmdListFrame)) {
@@ -1778,10 +1786,6 @@ struct Direct3D12GraphicsContext::Impl {
             };
             cmdListFrame->ResourceBarrier(1, &barrier);
         }
-
-        // Wait for compute fence
-        assert(frameCtx.computeFence != nullptr);
-        cmdQueue->Wait(frameCtx.computeFence, frameCtx.computeFenceValue);
 
         return DisplayTextureSpec{
             .id = frameCtx.textureID,

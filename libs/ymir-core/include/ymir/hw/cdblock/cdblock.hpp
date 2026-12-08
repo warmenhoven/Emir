@@ -113,6 +113,8 @@ private:
         uint8 index;         // current index
     } m_status;
 
+    uint8 m_busyDelay; // Number of ticks to report Busy status
+
     bool m_readyForPeriodicReports; // HACK to avoid overwriting the initial state during the boot sequence
 
     uint32 m_currDriveCycles;   // current cycle count for drive state processing
@@ -177,7 +179,7 @@ private:
     void ReportCDStatus(uint8 statusCode);
 
     // Gets the current CD status code without the flags and taking into account the Play->Pause transition period
-    uint8 GetStatusCode() const;
+    uint8 GetStatusCode(bool ignoreBusy = false) const;
 
     // -------------------------------------------------------------------------
     // Data transfers
@@ -191,6 +193,9 @@ private:
     uint32 m_xferCount;                        // Number of words transferred in the last transfer
     std::array<uint16, 2352 / 2> m_xferBuffer; // Transfer buffer
     uint32 m_xferBufferPos;                    // Transfer buffer position
+    std::array<uint16, 6> m_xferQueue;         // Transfer queue
+    uint8 m_xferQueueWritePos;                 // Transfer queue write cursor position
+    uint8 m_xferQueueReadPos;                  // Transfer queue read cursor position
 
     // Parameters for sector transfers
     uint32 m_xferSectorPos; // Current transfer sector position
@@ -218,6 +223,8 @@ private:
 
     void ReadSector();
 
+    void PrefillFIFO();
+    void AdvanceFIFO();
     uint16 DoReadTransfer();
     void DoWriteTransfer(uint16 value);
 
@@ -294,7 +301,7 @@ private:
 
         void Clear(uint8 partitionIndex);
 
-        uint32 CalculateSize(uint8 partitionIndex, uint32 start, uint32 end) const;
+        uint32 CalculateSize(uint8 partitionIndex, uint32 start, uint32 end, uint32 getLength) const;
 
         // -------------------------------------------------------------------------
         // Save states
@@ -321,6 +328,7 @@ private:
     std::array<Filter, kNumFilters> m_filters;
 
     std::array<Buffer, kNumBuffers + 1> m_scratchBuffers;
+    Buffer m_playBuffer;
     uint32 m_scratchBufferPutIndex;
 
     uint8 m_cdDeviceConnection;

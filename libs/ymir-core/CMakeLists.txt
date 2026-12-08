@@ -402,6 +402,28 @@ else ()
     )
 endif ()
 
+if (Vulkan_FOUND)
+    target_sources(ymir-core
+        PUBLIC
+            include/ymir/gpu/vulkan/vulkan_api.hpp
+            include/ymir/gpu/vulkan/vulkan_debug.hpp
+            include/ymir/gpu/vulkan/vulkan_descriptor_heap.hpp
+            include/ymir/gpu/vulkan/vulkan_descriptor_update_batch.hpp
+            include/ymir/gpu/vulkan/vulkan_memory.hpp
+            include/ymir/gpu/vulkan/vulkan_swap_chain.hpp
+            include/ymir/gpu/vulkan/vulkan_synchronization.hpp
+			
+			PRIVATE
+            src/ymir/gpu/vulkan/vulkan_api.cpp
+            src/ymir/gpu/vulkan/vulkan_debug.cpp
+            src/ymir/gpu/vulkan/vulkan_descriptor_heap.cpp
+			src/ymir/gpu/vulkan/vulkan_descriptor_update_batch.cpp
+            src/ymir/gpu/vulkan/vulkan_memory.cpp
+            src/ymir/gpu/vulkan/vulkan_swap_chain.cpp
+            src/ymir/gpu/vulkan/vulkan_synchronization.cpp
+    )
+endif ()
+
 ## Compile VDP1 and VDP2 renderer shaders
 set(SHADER_INPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders")
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
@@ -612,15 +634,6 @@ target_precompile_headers(ymir-core
 )
 
 ## Define version macros
-if (DEFINED Ymir_VERSION_PRERELEASE AND NOT Ymir_VERSION_PRERELEASE STREQUAL "")
-    set(Ymir_VERSION "${Ymir_VERSION}-${Ymir_VERSION_PRERELEASE}")
-endif ()
-if (Ymir_DEV_BUILD)
-    set(Ymir_VERSION "${Ymir_VERSION}-dev")
-endif ()
-if (DEFINED Ymir_VERSION_BUILD AND NOT Ymir_VERSION_BUILD STREQUAL "")
-    set(Ymir_VERSION "${Ymir_VERSION}+${Ymir_VERSION_BUILD}")
-endif ()
 message(STATUS "Ymir version string: ${Ymir_VERSION}")
 target_compile_definitions(ymir-core PUBLIC Ymir_VERSION="${Ymir_VERSION}")
 target_compile_definitions(ymir-core PUBLIC Ymir_VERSION_MAJOR=${Ymir_VERSION_MAJOR})
@@ -628,6 +641,10 @@ target_compile_definitions(ymir-core PUBLIC Ymir_VERSION_MINOR=${Ymir_VERSION_MI
 target_compile_definitions(ymir-core PUBLIC Ymir_VERSION_PATCH=${Ymir_VERSION_PATCH})
 target_compile_definitions(ymir-core PUBLIC Ymir_VERSION_PRERELEASE="${Ymir_VERSION_PRERELEASE}")
 target_compile_definitions(ymir-core PUBLIC Ymir_VERSION_BUILD="${Ymir_VERSION_BUILD}")
+target_compile_definitions(ymir-core PUBLIC Ymir_DEV_BUILD=$<BOOL:${Ymir_DEV_BUILD}>)
+target_compile_definitions(ymir-core PUBLIC Ymir_NIGHTLY_BUILD=$<BOOL:${Ymir_NIGHTLY_BUILD}>)
+target_compile_definitions(ymir-core PUBLIC Ymir_STABLE_BUILD=$<BOOL:${Ymir_STABLE_BUILD}>)
+target_compile_definitions(ymir-core PUBLIC Ymir_LOCAL_BUILD=$<BOOL:${Ymir_LOCAL_BUILD}>)
 if (DEFINED Ymir_BUILD_TIMESTAMP AND NOT Ymir_BUILD_TIMESTAMP STREQUAL "")
     target_compile_definitions(ymir-core PUBLIC Ymir_BUILD_TIMESTAMP="${Ymir_BUILD_TIMESTAMP}")
 endif ()
@@ -635,7 +652,6 @@ endif ()
 ## Define additional macros
 target_compile_definitions(ymir-core PUBLIC "Ymir_ENABLE_DEVLOG=$<BOOL:${Ymir_ENABLE_DEVLOG}>")
 target_compile_definitions(ymir-core PUBLIC "Ymir_DEV_ASSERTIONS=$<BOOL:${Ymir_ENABLE_DEV_ASSERTIONS}>")
-target_compile_definitions(ymir-core PUBLIC "Ymir_DEV_BUILD=$<BOOL:${Ymir_DEV_BUILD}>")
 target_compile_definitions(ymir-core PUBLIC "Ymir_EXTRA_INLINING=$<BOOL:${Ymir_EXTRA_INLINING}>")
 target_compile_definitions(ymir-core PUBLIC "Ymir_VDP_OUTPUT_XRGB=$<BOOL:${Ymir_ENABLE_LIBRETRO}>")
 target_compile_definitions(ymir-core PUBLIC "YMIR_PLATFORM_HAS_DIRECT3D=$<AND:$<BOOL:${WIN32}>,$<BOOL:${Ymir_ENABLE_GPU_API}>>")
