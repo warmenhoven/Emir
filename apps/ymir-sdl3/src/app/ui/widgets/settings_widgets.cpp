@@ -164,9 +164,18 @@ namespace settings::video {
     void UseHardwareAcceleration(SharedContext &ctx) {
         auto &settings = ctx.serviceLocator.GetRequired<Settings>();
         auto &videoSettings = settings.video;
-        const bool isSDLRenderer = videoSettings.graphicsBackend == gfx::Backend::SDLRenderer;
+        bool isSoftwareRendered = false;
+        // SDL uses the software VDP renderer backend
+        isSoftwareRendered |= videoSettings.graphicsBackend == gfx::Backend::SDLRenderer;
+#if YMIR_PLATFORM_HAS_VULKAN
+        {
+            // Vulkan uses the software VDP renderer backend
+            const bool isVulkanRenderer = videoSettings.graphicsBackend == gfx::Backend::Vulkan;
+            isSoftwareRendered |= isVulkanRenderer;
+        }
+#endif
         bool hwAccel = videoSettings.useHardwareAcceleration;
-        if (isSDLRenderer) {
+        if (isSoftwareRendered) {
             ImGui::BeginDisabled();
         }
         if (settings.MakeDirty(ImGui::Checkbox("Use hardware-accelerated VDP1/VDP2 rendering", &hwAccel))) {
@@ -178,8 +187,8 @@ namespace settings::video {
                                     "\n"
                                     "NOTE: Support for hardware acceleration is currently EXPERIMENTAL. You may "
                                     "encounter bugs, stability and performance issues.");
-        if (isSDLRenderer) {
-            widgets::ExplanationTooltip("Not supported with SDL Renderer");
+        if (isSoftwareRendered) {
+            widgets::ExplanationTooltip("Not supported with current graphics backend");
             ImGui::EndDisabled();
         }
     }
@@ -347,10 +356,9 @@ namespace settings::audio {
                     "often as sample-level processing), significantly lowering performance in exchange for a higher "
                     "level of accuracy that doesn't benefit the vast majority of commercial games.\n"
                     "\n"
-                    "Very few games require this setting to be tweaked. It is recommended to leave it at 0 in most "
-                    "cases.\n"
-                    "\n"
-                    "This option might be of interest to homebrew developers who need extra accuracy in some way.");
+                    "No games are known to require this setting to be tweaked. It is recommended to leave it at 0 "
+                    "unless you are a homebrew developer looking to exploit the extra accuracy provided by this "
+                    "option.");
             }
             if (ImGui::TableNextColumn()) {
                 ImGui::SetNextItemWidth(-1.0f);
@@ -419,7 +427,10 @@ namespace settings::audio {
         }
         widgets::ExplanationTooltip("Runs the SCSP and MC68EC000 in a dedicated thread.\n"
                                     "Improves performance at the cost of accuracy.\n"
-                                    "A few select games may break when this option is enabled.");
+                                    "A few select games may break when this option is enabled.\n"
+                                    "\n"
+                                    "NOTE: Due to threading overhead, this option may result in lower performance with "
+                                    "higher emulation step granularities depending on the game.");
     }
 
 } // namespace settings::audio

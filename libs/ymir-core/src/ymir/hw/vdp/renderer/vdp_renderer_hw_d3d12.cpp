@@ -193,6 +193,16 @@ struct Direct3D12VDPRenderer::Impl {
     // =================================================================================================================
     // VDP1 rendering
 
+    /// @brief Current action being processed on the VDP1 side.
+    enum class VDP1Action {
+        None,       ///< No action -- just reset or flushed everything
+        Erase,      ///< Erasing frame
+        Swap,       ///< Swapping frame
+        Draw,       ///< Executing drawing commands
+        FBRAMWrite, ///< Writing to FBRAM
+        RegWrite,   ///< Writing to registers
+    };
+
     struct VDP1Resources {
         VDP1Resources() {
             memset(&cpuCommonRenderParams, 0, sizeof(cpuCommonRenderParams));
@@ -248,6 +258,8 @@ struct Direct3D12VDPRenderer::Impl {
         D3D12Resource fbramWritesBuffer;
         /// @brief FBRAM writes buffer SRV (offline).
         DescriptorRange fbramWritesSRV;
+        /// @brief CPU-side list of FBRAM writes.
+        std::vector<VDP1FBRAMWrite> cpuFBRAMWritesList;
 
         /// @brief FBRAM download buffer.
         D3D12Resource fbramDownloadBuffer;
@@ -326,14 +338,17 @@ struct Direct3D12VDPRenderer::Impl {
         // ---------------------------------------------------------------------
         // Rendering state
 
-        // Currently active polygon drawing shader
+        /// @brief Currently active polygon drawing shader
         size_t currPolyDrawShaderIndex = -1;
-        // Currently active output merger shader
+        /// @brief Currently active output merger shader
         size_t currOutputMergerShaderIndex = -1;
-        // Set to true if any transparent mesh polygon was drawn
+        /// @brief Set to true if any transparent mesh polygon was drawn
         bool transparentMeshDrawn = false;
-        // Whether to double vertical coordinates when drawing VDP1 sprites
+        /// @brief Whether to double vertical coordinates when drawing VDP1 sprites
         bool doubleV = false;
+
+        /// @brief Current action being processed on the VDP1 side.
+        VDP1Action action = VDP1Action::None;
     } vdp1;
 
     /// @brief Constructs a polygon drawing shader index from its variant options.
@@ -345,7 +360,7 @@ struct Direct3D12VDPRenderer::Impl {
         if (mode.msbOn) {
             // MSB -> mode 3 (MSB)
             bit::deposit_into<1, 2>(value, 3);
-        } else if (vdpState.regs1.pixel8Bits) {
+        } else if (vdpState.regs1.tvmr.pixel8Bits) {
             // 8-bit sprite data -> mode 0 (Copy) -- shading modes not supported
             bit::deposit_into<1, 2>(value, 0);
         } else if (mode.colorCalcBits == 3) {
@@ -372,6 +387,37 @@ struct Direct3D12VDPRenderer::Impl {
             .meshMode = bit::extract<0>(index),
             .shadingMode = bit::extract<1, 2>(index),
         };
+    }
+
+    /// @brief Updates the current VDP1 action, flushing any pending work if necessary.
+    /// @param[in] newAction the new action
+    void VDP1UpdateAction(VDP1Action newAction) {
+        if (vdp1.action != newAction) {
+            switch (vdp1.action) {
+            case VDP1Action::None: break;
+            case VDP1Action::Erase: /* nothing to sync */ break;
+            case VDP1Action::Swap: vdp1.cpuCommonRenderParams.displayParams.drawFB = vdpState.fbIndex.draw; break;
+            case VDP1Action::Draw:
+                if (auto result = VDP1SubmitSpans(); !result) {
+                    devlog::warn<grp::dx12_vdp1>("Failed to submit VDP1 spans: {}", result.Error().message);
+                }
+                break;
+            case VDP1Action::FBRAMWrite:
+                if (auto result = VDP1FlushFBRAM(); !result) {
+                    devlog::warn<grp::dx12_vdp1>("Failed to submit VDP1 FBRAM writes: {}", result.Error().message);
+                }
+
+                break;
+            case VDP1Action::RegWrite: VDP1UpdateCommonRenderParams(); break;
+            }
+
+            vdp1.action = newAction;
+        }
+    }
+
+    /// @brief Flushes any pending VDP1 work.
+    void VDP1FlushWork() {
+        VDP1UpdateAction(VDP1Action::None);
     }
 
     /// @brief Determines if the given polygon drawing shader variant uses OIT shading mode.
@@ -402,7 +448,7 @@ struct Direct3D12VDPRenderer::Impl {
     size_t MakeVDP1OutputMergerShaderIndex(VDP1Command::DrawMode mode) const {
         size_t value = 0;
         bit::deposit_into<0>(value, enhancements.transparentMeshes);
-        if (vdpState.regs1.pixel8Bits) {
+        if (vdpState.regs1.tvmr.pixel8Bits) {
             // 8-bit sprite data -> mode 0 (Copy) -- shading modes not supported
             bit::deposit_into<1, 2>(value, 0);
         } else if (mode.colorCalcBits == 1) {
@@ -493,7 +539,7 @@ struct Direct3D12VDPRenderer::Impl {
         uint32 cramGeneration = 0;
 
         /// @brief CPU-side LNCL/BACK screen buffer (0=LNCL; 1=BACK).
-        std::array<std::array<ColorR8G8B8A8, kMaxResV>, 2> cpuLnclBack{};
+        std::array<std::array<ColorR8G8B8A8, kMaxNormalResV>, 2> cpuLnclBack{};
 
         /// @brief CPU-side VDP2 rotation parameter base values.
         std::array<VDP2RotParamBase, kMaxNormalResV * 2> cpuRotParamBases{};
@@ -514,6 +560,10 @@ struct Direct3D12VDPRenderer::Impl {
 
         /// @brief CPU-side layer composition parameters.
         VDP2ComposeParams cpuComposeParams{};
+
+        /// @brief Whether to reset the base offset of NBG2-3 scroll Y increments.
+        /// Set to true when writing to SCYN2-3.
+        std::array<bool, 2> resetNBGScrollY;
 
         /// @brief Compute shader for drawing the sprite layer.
         gpu::ComputeShader drawSpriteShader;
@@ -722,6 +772,8 @@ struct Direct3D12VDPRenderer::Impl {
 
         void Reset() {
             cmdAlloc->Reset();
+            cpuSpanCount = 0;
+            cpuCmdCount = 0;
         }
     };
 
@@ -862,7 +914,7 @@ struct Direct3D12VDPRenderer::Impl {
             return util::ErrorMessage{
                 fmt::format("Could not build root signature \"{}\", error code {:X}", spec.name, (uint32)hr)};
         }
-        vdp1.fbramWriteRootSig->SetName(util::StringToWString(spec.name).c_str());
+        rootSig->SetName(util::StringToWString(spec.name).c_str());
         return {};
     }
 
@@ -893,7 +945,7 @@ struct Direct3D12VDPRenderer::Impl {
             return util::ErrorMessage{
                 fmt::format("Could not build pipeline state object \"{}\", error code {:X}", name, (uint32)hr)};
         }
-        vdp1.fbramWritePSO->SetName(util::StringToWString(name).c_str());
+        pso->SetName(util::StringToWString(name).c_str());
         return {};
     }
 
@@ -1434,7 +1486,7 @@ struct Direct3D12VDPRenderer::Impl {
                 .constantsSize = sizeof(VDP1CommonRenderParams) + sizeof(VDP1PolyDrawParams),
                 .numSRVs = 4,
                 .numUAVs = 3,
-                .name = "[Ymir-VDP1] Polygon drawing root OITsignature",
+                .name = "[Ymir-VDP1] Polygon drawing root OIT signature",
             };
             if (auto result = CreateRootSignature(vdp1.polyDrawOITRootSig, rootSigOITSpec); !result) {
                 return result;
@@ -1840,7 +1892,7 @@ struct Direct3D12VDPRenderer::Impl {
 
             // LNCL/BACK screen buffer
             if (auto result =
-                    CreatePrimitiveBuffer(frameCtx.lnclBackBuffer, DXGI_FORMAT_R8G8B8A8_UINT, kMaxResV * 2u,
+                    CreatePrimitiveBuffer(frameCtx.lnclBackBuffer, DXGI_FORMAT_R8G8B8A8_UINT, kMaxNormalResV * 2u,
                                           {
                                               .srv = &frameCtx.lnclBackSRV,
                                               .name = fmt::format("[Ymir-VDP2] LNCL/BACK screen buffer #{}", i),
@@ -1868,7 +1920,7 @@ struct Direct3D12VDPRenderer::Impl {
 
             // VDP2 sprite attributes 2D texture array
             if (auto result =
-                    Create2DTextureArray(frameCtx.spriteAttrsTexture, DXGI_FORMAT_R8_UINT, kMaxResH, kMaxResV, 2,
+                    Create2DTextureArray(frameCtx.spriteAttrsTexture, DXGI_FORMAT_R16_UINT, kMaxResH, kMaxResV, 2,
                                          {
                                              .srv = &frameCtx.spriteAttrsSRV,
                                              .uav = &frameCtx.spriteAttrsUAV,
@@ -2008,6 +2060,7 @@ struct Direct3D12VDPRenderer::Impl {
         if (auto result = VDP1UploadFBRAM(); !result) {
             devlog::warn<grp::dx12_base>("Failed to upload VDP1 FBRAM: {}", result.Error().message);
         }
+        vdp1.action = VDP1Action::None;
 
         // VDP2
         vdp2.vramDirty.SetAll();
@@ -2069,7 +2122,7 @@ struct Direct3D12VDPRenderer::Impl {
     void VDP1WriteVRAM(uint32 address) {
         // Submit spans if the target address is in use by a textured polygon in the current batch
         if (vdp1.vramTexUsageTracker.IsInUse(address)) [[unlikely]] {
-            devlog::debug<grp::dx12_vdp1>("VDP1 VRAM write to {:05X} which is in use by pending spans; submitting now",
+            devlog::trace<grp::dx12_vdp1>("VDP1 VRAM write to {:05X} which is in use by pending spans; submitting now",
                                           address);
             VDP1SubmitSpans();
         }
@@ -2083,7 +2136,7 @@ struct Direct3D12VDPRenderer::Impl {
         }
         vdp1.fbramReadbackCopyPending = false;
 
-        // Submit partial command list
+        // Submit partial GPU command list
         auto result = SubmitCommandList();
         if (!result) {
             devlog::warn<grp::dx12_base>("Failed to submit command list: {}", result.Error().message);
@@ -2098,13 +2151,11 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP1SyncFB() {
-        // Submit pending spans to ensure we're synced as far as possible
-        VDP1SubmitSpans();
-
-        // Copy FBRAM to readback buffer if modified
+        // NOTE: intentionally not syncing FBRAM writes because these happened before the reads
+        if (vdp1.action != VDP1Action::FBRAMWrite) {
+            VDP1FlushWork();
+        }
         VDP1CopyFBRAMToReadback();
-
-        // Download FBRAM from readback buffer
         VDP1DownloadFBRAM();
     }
 
@@ -2113,9 +2164,14 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP1WriteFB(uint32 address, uint32 size) {
+        VDP1UpdateAction(VDP1Action::FBRAMWrite);
         for (uint32 i = 0; i < size; ++i) {
             vdp1.fbramDirty.Set(address + i);
         }
+    }
+
+    void VDP1WriteReg() {
+        VDP1UpdateAction(VDP1Action::RegWrite);
     }
 
     [[nodiscard]] util::VoidResult<> VDP1FlushVRAM() {
@@ -2154,6 +2210,8 @@ struct Direct3D12VDPRenderer::Impl {
         return {};
     }
 
+    /// @brief Uploads the entire VDP1 FBRAM to the GPU.
+    /// @return nothing, or an error message
     [[nodiscard]] util::VoidResult<> VDP1UploadFBRAM() {
         static constexpr size_t kFrameSize = kVDP1FBRAMSize * 2;
 
@@ -2201,9 +2259,14 @@ struct Direct3D12VDPRenderer::Impl {
         // No longer dirty
         vdp1.fbramDirty.ClearAll();
 
+        // Mark GPU-side FBRAM as dirty
+        vdp1.fbramReadbackDirty = true;
+
         return {};
     }
 
+    /// @brief Uploads modified portions of VDP1 FBRAM to the GPU
+    /// @return nothing, or an error message
     [[nodiscard]] util::VoidResult<> VDP1FlushFBRAM() {
         if (!vdp1.fbramDirty) {
             return {};
@@ -2220,7 +2283,6 @@ struct Direct3D12VDPRenderer::Impl {
         auto &fb = vdpState.mem1.FBRAM[vdpState.fbIndex.draw];
 
         // Group modified FBRAM writes into 32-bit chunks
-        std::vector<VDP1FBRAMWrite> writes{};
         size_t pos, count = 0;
         const uint64 *bitmapData = vdp1.fbramDirty.GetData();
         for (pos = vdp1.fbramDirty.FindNextGroup<4>(count); pos < vdp1.fbramDirty.Size();
@@ -2228,7 +2290,7 @@ struct Direct3D12VDPRenderer::Impl {
             const uint32 baseAddress = pos;
 
             for (size_t i = 0; i < count; i += 4) {
-                VDP1FBRAMWrite &write = writes.emplace_back();
+                VDP1FBRAMWrite &write = vdp1.cpuFBRAMWritesList.emplace_back();
                 write.address = baseAddress + i;
 
                 const uint8 bits = bitmapData[write.address >> 6u] >> (write.address & 63u);
@@ -2245,18 +2307,18 @@ struct Direct3D12VDPRenderer::Impl {
         }
         vdp1.fbramDirty.ClearAll();
 
-        assert(!writes.empty());
+        assert(!vdp1.cpuFBRAMWritesList.empty());
 
         // Get upload buffer chunk for this transfer
         UploadAllocation alloc{};
-        const size_t size = writes.size() * sizeof(VDP1FBRAMWrite);
+        const size_t size = vdp1.cpuFBRAMWritesList.size() * sizeof(VDP1FBRAMWrite);
         if (auto result = AllocateUploadBuffer(uploadBuffer, size, 4, alloc); !result) {
             return util::ErrorMessage{
                 fmt::format("Failed to allocate upload buffer for VDP1 FBRAM writes list: {}", result.Error().message)};
         }
 
         // Upload list
-        memcpy(alloc.data, writes.data(), size);
+        memcpy(alloc.data, vdp1.cpuFBRAMWritesList.data(), size);
         cmdList->CopyBufferRegion(dstResource, 0, uploadBufferPtr, alloc.offset, size);
 
         // Transition to SRV usage
@@ -2265,7 +2327,7 @@ struct Direct3D12VDPRenderer::Impl {
         barrierTracker.Flush(cmdList);
 
         // Dispatch FBRAM write compute shader
-        const uint32 writeCount = writes.size();
+        const uint32 writeCount = vdp1.cpuFBRAMWritesList.size();
         cmdList->SetPipelineState(vdp1.fbramWritePSO.GetPointer());
         cmdList->SetComputeRootSignature(vdp1.fbramWriteRootSig.GetPointer());
         cmdList->SetComputeRoot32BitConstants(0, sizeof(vdp1.cpuCommonRenderParams) / sizeof(uint32),
@@ -2280,19 +2342,30 @@ struct Direct3D12VDPRenderer::Impl {
         // Mark GPU-side FBRAM as dirty
         vdp1.fbramReadbackDirty = true;
 
+        vdp1.cpuFBRAMWritesList.clear();
+
         return {};
     }
 
     void VDP1EraseFramebuffer(uint64 cycles) {
-        // Vertical scale is doubled in double-interlace mode
+        VDP1UpdateAction(VDP1Action::Erase);
+
         const VDP1Regs &regs1 = vdpState.regs1;
+
+        if (regs1.eraseX1Latch == regs1.eraseX3Latch || regs1.eraseY1Latch == regs1.eraseY3Latch) {
+            // Nothing to erase
+            return;
+        }
+
         const VDP2Regs &regs2 = vdpState.regs2;
+
+        // Vertical scale is doubled in double-interlace mode
         const bool doubleDensity = regs2.TVMD.LSMDn == InterlaceMode::DoubleDensity;
         const uint32 scaleV = doubleDensity ? 1u : 0u;
 
         // Constrain erase area to certain limits based on current resolution
         const uint32 maxH = (regs2.TVMD.HRESOn & 1) ? 428 : 400;
-        const uint32 maxV = VRes >> scaleV;
+        const uint32 maxV = (VRes - 1u) >> scaleV;
 
         vdp1.cpuEraseParams.coords.x1 = std::min<uint32>(regs1.eraseX1Latch, maxH) >> 3u;
         vdp1.cpuEraseParams.coords.y1 = std::min<uint32>(regs1.eraseY1Latch, maxV);
@@ -2301,15 +2374,15 @@ struct Direct3D12VDPRenderer::Impl {
         vdp1.cpuEraseParams.coords.scaleV = scaleV;
 
         vdp1.cpuEraseParams.erase.writeValue = bit::byte_swap<uint16>(regs1.eraseWriteValueLatch);
-        vdp1.cpuEraseParams.erase.addressShift = regs1.eraseOffsetShift - 8;
+        vdp1.cpuEraseParams.erase.addressShift = regs1.tvmr.eraseOffsetShift - 8;
 
         vdp1.cpuEraseParams.vblank.enable = cycles != 0;
         if (vdp1.cpuEraseParams.vblank.enable) {
             // Compute last line and pixel that can be drawn with the given cycle budget
             const uint32 lineWidth = (vdp1.cpuEraseParams.coords.x3 << 3u) - (vdp1.cpuEraseParams.coords.x1 << 3u);
             if (lineWidth > 0) {
-                vdp1.cpuEraseParams.vblank.maxY = cycles / lineWidth;
-                vdp1.cpuEraseParams.vblank.maxX = cycles % lineWidth;
+                vdp1.cpuEraseParams.vblank.maxY = cycles / lineWidth + vdp1.cpuEraseParams.coords.y1;
+                vdp1.cpuEraseParams.vblank.maxX = cycles % lineWidth + vdp1.cpuEraseParams.coords.x1;
             } else {
                 vdp1.cpuEraseParams.vblank.maxY = 0;
                 vdp1.cpuEraseParams.vblank.maxX = 0;
@@ -2322,9 +2395,6 @@ struct Direct3D12VDPRenderer::Impl {
         const uint32 height = erase.coords.y3 - erase.coords.y1 + 1;
 
         FrameContext &frameCtx = frames.GetCurrentFrame();
-
-        VDP1UpdateCommonRenderParams();
-        vdp1.cpuCommonRenderParams.displayParams.drawFB = vdpState.fbIndex.display;
 
         // Transition FBRAM to UAV usage
         barrierTracker.TransitionBuffer(vdp1.fbramBuffer.GetPointer(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -2350,16 +2420,7 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP1SwapFramebuffer() {
-        // Submit any pending spans
-        auto spanResult = VDP1SubmitSpans();
-        if (spanResult) {
-            if (!spanResult.Value()) {
-                // Still have to update the rendering parameters
-                VDP1UpdateCommonRenderParams();
-            }
-        } else {
-            devlog::warn<grp::dx12_vdp1>("VDP1 span submission failed: {}", spanResult.Error().message);
-        }
+        VDP1UpdateAction(VDP1Action::Swap);
 
         VDP1CopyFBRAMToReadback();
     }
@@ -2388,6 +2449,8 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP1ExecuteCommand(uint32 cmdAddress, VDP1Command::Control control) {
+        VDP1UpdateAction(VDP1Action::Draw);
+
         switch (control.command) {
         case VDP1Command::CommandType::DrawNormalSprite: VDP1Cmd_DrawNormalSprite(cmdAddress, control); break;
         case VDP1Command::CommandType::DrawScaledSprite: VDP1Cmd_DrawScaledSprite(cmdAddress, control); break;
@@ -2427,12 +2490,12 @@ struct Direct3D12VDPRenderer::Impl {
         uint32 endCodeIndex;
     };
 
-    util::ValueResult<bool> VDP1SubmitSpans() {
+    util::VoidResult<> VDP1SubmitSpans() {
         FrameContext &frameCtx = frames.GetCurrentFrame();
         if (frameCtx.cpuSpanCount == 0) {
             // No spans to dispatch
             frameCtx.cpuCmdCount = 0;
-            return false;
+            return {};
         }
 
         // Clear counters even if we fail to submit them to avoid crashes on extreme cases.
@@ -2446,14 +2509,10 @@ struct Direct3D12VDPRenderer::Impl {
         // We should have a shader selected by now
         assert(vdp1.currPolyDrawShaderIndex != -1);
 
-        VDP1UpdateCommonRenderParams();
         vdp1.cpuPolyDrawParams.numSpans = frameCtx.cpuSpanCount;
 
         if (auto result = VDP1FlushVRAM(); !result) {
             devlog::warn<grp::dx12_vdp1>("VDP1 VRAM flush failed: {}", result.Error().message);
-        }
-        if (auto result = VDP1FlushFBRAM(); !result) {
-            devlog::warn<grp::dx12_vdp1>("VDP1 FBRAM flush failed: {}", result.Error().message);
         }
 
         ID3D12Resource *uploadBufferPtr = uploadBuffer.GetBufferResource().GetPointer();
@@ -2584,9 +2643,9 @@ struct Direct3D12VDPRenderer::Impl {
             const DescriptorTable &tbl = isMergerOIT ? frameCtx.outputMergerOITDescs : frameCtx.outputMergerDescs;
             const VDP1Regs &regs1 = vdpState.regs1;
             const VDP2Regs &regs2 = vdpState.regs2;
-            const uint32 pixelsPerEntry = regs1.pixel8Bits ? 4u : 2u; // each entry is 32 bits
-            const uint32 mergeW = regs1.fbSizeH / pixelsPerEntry;
-            const uint32 mergeH = regs1.fbSizeV;
+            const uint32 pixelsPerEntry = regs1.tvmr.pixel8Bits ? 4u : 2u; // each entry is 32 bits
+            const uint32 mergeW = regs1.tvmr.fbSizeH / pixelsPerEntry;
+            const uint32 mergeH = regs1.tvmr.fbSizeV;
             const uint32 mergeZ = regs2.TVMD.IsInterlaced() && enhancements.deinterlace ? 2 : 1;
 
             // Dispatch output merger shader
@@ -2600,7 +2659,7 @@ struct Direct3D12VDPRenderer::Impl {
 
         vdp1.fbramReadbackDirty = true;
 
-        return true;
+        return {};
     }
 
     void VDP1UpdateCommonRenderParams() {
@@ -2610,14 +2669,13 @@ struct Direct3D12VDPRenderer::Impl {
         const bool doubleDensity = regs2.TVMD.LSMDn == InterlaceMode::DoubleDensity;
 
         auto &displayParams = params.displayParams;
-        displayParams.fbSizeH = std::countr_zero(regs1.fbSizeH) - 9u;
-        displayParams.fbSizeV = std::countr_zero(regs1.fbSizeV) - 8u;
-        displayParams.pixel8Bits = regs1.pixel8Bits;
+        displayParams.fbSizeH = std::countr_zero(regs1.tvmr.fbSizeH) - 9u;
+        displayParams.fbSizeV = std::countr_zero(regs1.tvmr.fbSizeV) - 8u;
+        displayParams.pixel8Bits = regs1.tvmr.pixel8Bits;
         displayParams.doubleDensity = doubleDensity;
         displayParams.dblInterlaceEnable = regs1.dblInterlaceEnable;
         displayParams.dblInterlaceDrawLine = regs1.dblInterlaceDrawLine;
         displayParams.evenOddCoordSelect = regs1.evenOddCoordSelect;
-        displayParams.drawFB = vdpState.fbIndex.draw;
     }
 
     void VDP1SelectPolyDrawShader(VDP1Command::DrawMode mode) {
@@ -3381,6 +3439,7 @@ struct Direct3D12VDPRenderer::Impl {
     // -----------------------------------------------------------------------------------------------------------------
     // VDP2 rendering
 
+    bool resChangedToInterlaced = false;
     uint32 HRes = kDefaultResH;
     uint32 VRes = kDefaultResV;
     bool exclusiveMonitor = false;
@@ -3551,6 +3610,15 @@ struct Direct3D12VDPRenderer::Impl {
                 ++vdp2.cramGeneration;
                 VDP2CacheAllCRAMColors();
             }
+
+            switch (address) {
+            case 0x092: // SCYN2
+                vdp2.resetNBGScrollY[0] = true;
+                break;
+            case 0x096: // SCYN3
+                vdp2.resetNBGScrollY[1] = true;
+                break;
+            }
         }
     }
 
@@ -3709,15 +3777,15 @@ struct Direct3D12VDPRenderer::Impl {
         params.rotParams.coeffBDataSize = rotParamsB.coeffDataSize;
         params.rotParams.coeffBDataMode = static_cast<HLSLuint>(rotParamsB.coeffDataMode);
 
-        params.spriteParams.rotate = regs1.fbRotEnable;
-        params.spriteParams.pixel8Bits = regs1.pixel8Bits;
+        params.spriteParams.rotate = regs1.tvmr.fbRotEnable;
+        params.spriteParams.pixel8Bits = regs1.tvmr.pixel8Bits;
         params.spriteParams.type = regs2.spriteParams.type;
-        params.spriteParams.fbSizeH = std::countr_zero(regs1.fbSizeH) - 9;
-        params.spriteParams.fbSizeV = std::countr_zero(regs1.fbSizeV) - 8;
+        params.spriteParams.fbSizeH = std::countr_zero(regs1.tvmr.fbSizeH) - 9;
+        params.spriteParams.fbSizeV = std::countr_zero(regs1.tvmr.fbSizeV) - 8;
         params.spriteParams.inHalfResH = false;
         params.spriteParams.outHalfResH = false;
-        if (!regs1.hdtvEnable && !regs1.fbRotEnable) {
-            if (regs1.pixel8Bits) {
+        if (!regs1.tvmr.hdtvEnable && !regs1.tvmr.fbRotEnable) {
+            if (regs1.tvmr.pixel8Bits) {
                 params.spriteParams.inHalfResH = (regs2.TVMD.HRESOn & 0b110) == 0b000;
             } else {
                 params.spriteParams.outHalfResH = (regs2.TVMD.HRESOn & 0b110) == 0b010;
@@ -3764,7 +3832,7 @@ struct Direct3D12VDPRenderer::Impl {
         // No uploads or barriers are needed here.
     }
 
-    util::VoidResult<> VDP2UpdateLayerRenderParams() {
+    util::VoidResult<> VDP2UpdateLayerRenderParams(uint32 y) {
         FrameContext &frameCtx = frames.GetCurrentFrame();
         if (frameCtx.layerRenderParamsGeneration == vdp2.layerRenderParamsGeneration) {
             return {};
@@ -3839,6 +3907,10 @@ struct Direct3D12VDPRenderer::Impl {
             renderParams.vcellScrollOffset = bgState.vcellScrollOffset;
             renderParams.vcellScrollDelay = bgState.vcellScrollDelay;
             renderParams.vcellScrollRepeat = bgState.vcellScrollRepeat;
+            if (i >= 2 && vdp2.resetNBGScrollY[i - 2]) {
+                renderParams.scrollYIncBase = y;
+                vdp2.resetNBGScrollY[i - 2] = false;
+            }
         }
 
         // RBG0-1 / RotParam A-B
@@ -4055,9 +4127,13 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP2DrawLineColorBackScreens(uint32 y) {
+        if (y >= kMaxNormalResV) {
+            return;
+        }
+
         const VDP2Regs &regs = vdpState.regs2;
 
-        if (regs.displayEnabledLatch || y == 0) {
+        if (regs.displayEnabledLatch) {
             // Read line color screen color
             const LineBackScreenParams &lineParams = regs.lineScreenParams;
             const uint32 lnclY = lineParams.perLine ? y : 0;
@@ -4075,7 +4151,7 @@ struct Direct3D12VDPRenderer::Impl {
             vdp2.cpuLnclBack[1][y].g = color8.g;
             vdp2.cpuLnclBack[1][y].b = color8.b;
             vdp2.cpuLnclBack[1][y].a = color8.msb;
-        } else {
+        } else if (y > 0) {
             vdp2.cpuLnclBack[0][y] = vdp2.cpuLnclBack[0][y - 1];
             vdp2.cpuLnclBack[1][y] = vdp2.cpuLnclBack[1][y - 1];
         }
@@ -4176,7 +4252,7 @@ struct Direct3D12VDPRenderer::Impl {
         return {};
     }
 
-    void VDP2UpdateState() {
+    void VDP2UpdateState(uint32 y) {
         if (auto result = VDP2FlushVRAM(); !result) {
             devlog::warn<grp::dx12_vdp2>("VDP2 VRAM flush failed: {}", result.Error().message);
         }
@@ -4184,8 +4260,15 @@ struct Direct3D12VDPRenderer::Impl {
             devlog::warn<grp::dx12_vdp2>("VDP2 CRAM flush failed: {}", result.Error().message);
         }
         VDP2UpdateCommonRenderParams();
-        VDP2UpdateLayerRenderParams();
+        VDP2UpdateLayerRenderParams(y);
         VDP2UpdateComposeParams();
+    }
+
+    void VDP2SetResolution(uint32 h, uint32 v, bool exclusive) {
+        resChangedToInterlaced = !exclusive && v > vdp::kMaxNormalResV && v != VRes;
+        HRes = h;
+        VRes = v;
+        exclusiveMonitor = exclusive;
     }
 
     void VDP2BeginFrame() {
@@ -4195,7 +4278,15 @@ struct Direct3D12VDPRenderer::Impl {
         VDP2CalcAccessPatterns();
         VDP2InitNBGs();
 
-        VDP2UpdateState();
+        vdp2.cpuCommonRenderParams.displayParams.firstInterlacedFrame = resChangedToInterlaced ? 1u : 0u;
+        if (resChangedToInterlaced) {
+            resChangedToInterlaced = false;
+        }
+
+        for (int i = 0; i < 4; ++i) {
+            vdp2.cpuLayerRenderParams.nbg[i].scrollYIncBase = 0;
+        }
+        VDP2UpdateState(0);
 
         // VDP2 consumes VDP1 FBRAM, so it needs to be synced here
         if (auto result = VDP1FlushFBRAM(); !result) {
@@ -4215,8 +4306,7 @@ struct Direct3D12VDPRenderer::Impl {
             return;
         }
 
-        // FIXME: this should not be needed
-        VDP1SubmitSpans();
+        VDP1FlushWork();
 
         FrameContext &frameCtx = frames.GetCurrentFrame();
 
@@ -4383,7 +4473,7 @@ struct Direct3D12VDPRenderer::Impl {
             }
         }
 
-        VDP2UpdateState();
+        VDP2UpdateState(y);
     }
 
     void VDP2EndFrame() {
@@ -4519,10 +4609,13 @@ void Direct3D12VDPRenderer::Reset(bool hard) {
 // -----------------------------------------------------------------------------
 // Save states
 
-void Direct3D12VDPRenderer::PreSaveStateSync() {}
+void Direct3D12VDPRenderer::PreSaveStateSync() {
+    m_impl->VDP1SyncFB();
+}
 
 void Direct3D12VDPRenderer::PostLoadStateSync() {
     m_impl->vdp1.vramDirty.SetAll();
+    m_impl->vdp1.fbramDirty.SetAll();
     if (auto result = m_impl->VDP1UploadFBRAM(); !result) {
         devlog::warn<grp::dx12_base>("Failed to upload VDP1 FBRAM: {}", result.Error().message);
     }
@@ -4572,8 +4665,7 @@ void Direct3D12VDPRenderer::VDP1WriteFB(uint32 address, uint16 value) {
 }
 
 void Direct3D12VDPRenderer::VDP1WriteReg(uint32 address, uint16 value) {
-    // All important registers are passed as root 32-bit constants.
-    // Nothing needs to be marked dirty as a result of VDP1 register changes.
+    m_impl->VDP1WriteReg();
 }
 
 // -------------------------------------------------------------------------
@@ -4640,9 +4732,7 @@ void Direct3D12VDPRenderer::VDP1EndFrame() {
 }
 
 void Direct3D12VDPRenderer::VDP2SetResolution(uint32 h, uint32 v, bool exclusive) {
-    m_impl->HRes = h;
-    m_impl->VRes = v;
-    m_impl->exclusiveMonitor = exclusive;
+    m_impl->VDP2SetResolution(h, v, exclusive);
 }
 
 void Direct3D12VDPRenderer::VDP2SetField(bool odd) {

@@ -438,6 +438,12 @@ if (Vulkan_FOUND)
     target_sources(ymir-sdl3 PRIVATE
         src/app/services/gfx/gfx_context_impl_vulkan.cpp
         src/app/services/gfx/gfx_context_impl_vulkan.hpp
+        src/app/services/gfx/gfx_context_spec_vulkan.hpp
+        src/app/services/gfx/gfx_vulkan_utils.cpp
+        src/app/services/gfx/gfx_vulkan_utils.hpp
+    )
+    target_link_libraries(ymir-sdl3 PRIVATE
+        Vulkan::Vulkan
     )
 endif ()
 
@@ -467,17 +473,6 @@ set(VERTEX_SHADER_SOURCES
 set(PIXEL_SHADER_SOURCES
     res/shaders/gctx/quad_ps.hlsl
 )
-## TODO: add per-platform shader code if needed
-# if (WIN32)
-#     list(APPEND VERTEX_SHADER_SOURCES
-#         res/shaders/d3d12/some_shader_vs.hlsl
-#     )
-#     list(APPEND PIXEL_SHADER_SOURCES
-#         res/shaders/d3d12/some_shader_ps.hlsl
-#     )
-# elseif (APPLE)
-# elseif (UNIX) # Linux and FreeBSD
-# endif ()
 
 set(COMPILED_SHADERS "")
 foreach (SHADER_SRC ${VERTEX_SHADER_SOURCES})
@@ -542,7 +537,6 @@ find_package(date CONFIG REQUIRED)
 find_package(OpenSSL CONFIG REQUIRED)
 find_package(CURL REQUIRED)
 find_package(rtmidi CONFIG REQUIRED)
-find_package(SDL3 CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
 
 target_include_directories(ymir-sdl3
@@ -648,9 +642,12 @@ endif()
 
 ## Define additional macros
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ENABLE_IMGUI_DEMO=$<BOOL:${Ymir_ENABLE_IMGUI_DEMO}>)
-target_compile_definitions(ymir-core PUBLIC Ymir_ENABLE_UPDATE_CHECKS=$<BOOL:${Ymir_ENABLE_UPDATE_CHECKS}>)
+target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ENABLE_UPDATE_CHECKS=$<BOOL:${Ymir_ENABLE_UPDATE_CHECKS}>)
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ORGANIZATION_NAME="StrikerX3")
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_APP_NAME="${PROJECT_NAME}")
+if (Ymir_FF_ENABLE_UNIMPL_GFX_BACKENDS)
+    target_compile_definitions(ymir-sdl3 PUBLIC YMIR_ENABLE_UNIMPL_GFX_BACKENDS)
+endif ()
 
 ## Apply performance options
 if (Ymir_AVX2)

@@ -1519,7 +1519,7 @@ RETRO_API size_t retro_get_memory_size(unsigned id) {
 namespace {
 
 static constexpr uint32_t kStateMagic = 0x53524D59; // "YMRS" little-endian
-static constexpr uint32_t kStateVersion = 1;
+static constexpr uint32_t kStateVersion = 2;
 
 struct StateWriter {
     uint8_t *buf;
@@ -1627,6 +1627,7 @@ void write_smpc(StateWriter &w, const ymir::savestate::SMPCSaveState &s) {
     w.vec(s.intback.report);
     w.pod(s.intback.reportOffset);
     w.pod(s.intback.inProgress);
+    w.pod(s.intback.inOptimizedWindow);
     w.pod(s.busValue);
     w.pod(s.resetDisable);
     w.pod(s.commandEventState);
@@ -1640,7 +1641,8 @@ bool read_smpc(StateReader &r, ymir::savestate::SMPCSaveState &s) {
         && r.pod(s.EXLE) && r.pod(s.intback.getPeripheralData) && r.pod(s.intback.optimize)
         && r.pod(s.intback.port1mode) && r.pod(s.intback.port2mode)
         && r.vec(s.intback.report, 4096) && r.pod(s.intback.reportOffset)
-        && r.pod(s.intback.inProgress) && r.pod(s.busValue) && r.pod(s.resetDisable)
+        && r.pod(s.intback.inProgress) && r.pod(s.intback.inOptimizedWindow) && r.pod(s.busValue)
+        && r.pod(s.resetDisable)
         && r.pod(s.commandEventState) && r.pod(s.rtcTimestamp) && r.pod(s.rtcSysClockCount);
 }
 
@@ -1656,6 +1658,7 @@ size_t write_state(const ymir::savestate::SaveState &s, uint8_t *buf) {
     write_smpc(w, s.smpc);
     w.pod(s.vdp);
     w.pod(s.scsp);
+    w.pod(s.cdif);
     w.pod(s.cdblockLLE);
     w.pod(s.cdblock);
     w.pod(s.sh1);
@@ -1667,6 +1670,8 @@ size_t write_state(const ymir::savestate::SaveState &s, uint8_t *buf) {
     w.pod(s.ssh2SpilloverCycles);
     w.pod(s.sh1SpilloverCycles);
     w.pod(s.sh1FracCycles);
+    w.pod(s.msh2StallPending);
+    w.pod(s.msh2StallCycles);
     return w.pos;
 }
 
@@ -1679,10 +1684,11 @@ bool read_state(ymir::savestate::SaveState &s, const uint8_t *buf, size_t size) 
         return false;
     return r.pod(s.scheduler) && r.pod(s.system) && r.pod(s.msh2) && r.pod(s.ssh2)
         && read_scu(r, s.scu) && read_smpc(r, s.smpc) && r.pod(s.vdp) && r.pod(s.scsp)
-        && r.pod(s.cdblockLLE) && r.pod(s.cdblock) && r.pod(s.sh1) && r.pod(s.ygr)
+        && r.pod(s.cdif) && r.pod(s.cdblockLLE) && r.pod(s.cdblock) && r.pod(s.sh1) && r.pod(s.ygr)
         && r.pod(s.cddrive) && r.pod(s.cdblockDRAM) && r.pod(s.discHash)
         && r.pod(s.msh2SpilloverCycles) && r.pod(s.ssh2SpilloverCycles)
-        && r.pod(s.sh1SpilloverCycles) && r.pod(s.sh1FracCycles);
+        && r.pod(s.sh1SpilloverCycles) && r.pod(s.sh1FracCycles) && r.pod(s.msh2StallPending)
+        && r.pod(s.msh2StallCycles);
 }
 
 } // namespace

@@ -53,9 +53,9 @@ CMRC_DECLARE(Ymir_sdl3_rc);
 #define CXXOPTS_VERSION _SEMVER_STR(CXXOPTS__VERSION_MAJOR, CXXOPTS__VERSION_MINOR, CXXOPTS__VERSION_PATCH)
 #define DATE_VERSION "3.0.4" // Not exported
 #define IMGUI_VERSION_FULL IMGUI_VERSION " (" _STR(IMGUI_VERSION_NUM) ")"
-#define LZMA_VERSION "25.01"    // Private dependency of libchdr
-#define LIBCHDR_VERSION "0.3.0" // Not exported
-#define MIO_VERSION "1.1.0"     // Not exported
+#define LZMA_VERSION "26.02"        // Private dependency of libchdr
+#define LIBCHDR_VERSION "0.3.0-dev" // Not exported
+#define MIO_VERSION "1.1.0"         // Not exported
 // #define MZ_VERSION "3.1.1"      // Private dependency of libchdr
 #define NLOHMANN_JSON_VERSION \
     _SEMVER_STR(NLOHMANN_JSON_VERSION_MAJOR, NLOHMANN_JSON_VERSION_MINOR, NLOHMANN_JSON_VERSION_PATCH)
@@ -146,6 +146,9 @@ static const struct {
     {.name = "stb_vorbis",                    .version = STB_VORBIS_VERSION,         .license = licenseMIT,           .repoURL = "https://github.com/nothings/stb",                .licenseURL = "https://github.com/nothings/stb/blob/master/LICENSE"},
     {.name = "toml++",                        .version = TOMLPP_VERSION,             .license = licenseMIT,           .repoURL = "https://github.com/marzer/tomlplusplus" ,        .licenseURL = "https://github.com/marzer/tomlplusplus/blob/master/LICENSE",             .homeURL = "https://marzer.github.io/tomlplusplus/"},
     {.name = "xxHash",                        .version = XXHASH_VERSION,             .license = licenseBSD2,          .repoURL = "https://github.com/Cyan4973/xxHash",             .licenseURL = "https://github.com/Cyan4973/xxHash/blob/dev/LICENSE",                    .homeURL = "https://xxhash.com/"},
+#ifdef _WIN32
+    {.name = "WIL",                                                                  .license = licenseMIT,           .repoURL = "https://github.com/Microsoft/wil",               .licenseURL = "https://github.com/microsoft/wil/blob/master/LICENSE"},
+#endif
     {.name = "zlib",                          .version = ZLIB_VERSION,               .license = licenseZlib,          .repoURL = "https://github.com/madler/zlib",                 .licenseURL = "https://github.com/madler/zlib/blob/develop/LICENSE",                    .homeURL = "https://zlib.net/"},
     {.name = "zstd",                          .version = ZSTD_VERSION_STRING,        .license = licenseBSD3,          .repoURL = "https://github.com/facebook/zstd",               .licenseURL = "https://github.com/facebook/zstd/blob/dev/LICENSE",                      .homeURL = "http://www.zstd.net/"},
 };

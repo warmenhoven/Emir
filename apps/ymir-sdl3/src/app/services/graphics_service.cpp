@@ -6,6 +6,9 @@
 #if YMIR_PLATFORM_HAS_DIRECT3D
     #include "gfx/gfx_d3d_utils.hpp"
 #endif
+#if YMIR_PLATFORM_HAS_VULKAN
+    #include "gfx/gfx_vulkan_utils.hpp"
+#endif
 #if YMIR_PLATFORM_HAS_METAL
     #include "gfx/gfx_metal_utils.hpp"
 #endif
@@ -25,8 +28,9 @@ using namespace app::gfx;
 
 namespace app::services {
 
-GraphicsService::GraphicsService(Settings &settings)
-    : m_settings(settings)
+GraphicsService::GraphicsService(SharedContext &context, Settings &settings)
+    : m_context(context)
+    , m_settings(settings)
     , m_gfxContext(std::make_unique<NullGraphicsContext>()) {}
 
 GraphicsService::~GraphicsService() {}
@@ -36,6 +40,10 @@ void GraphicsService::RegisterHardwareRendererCallbacks(ymir::vdp::VDP &vdp) {
     vdp.SetDirect3D12FrameCopyRequestCallback(
         {this, [](ID3D12Fence *fence, uint64 fenceValue, uint32 width, uint32 height, void *ctx) -> ID3D12Resource * {
              auto &graphicsService = *static_cast<GraphicsService *>(ctx);
+             SharedContext &sharedCtx = graphicsService.m_context;
+             if (sharedCtx.screen.videoSync) {
+                 sharedCtx.screen.frameReadyEvent.Set();
+             }
              auto *graphicsContext = graphicsService.GetGraphicsContext().As<Direct3D12GraphicsContext>();
              if (graphicsContext == nullptr) {
                  return nullptr;
@@ -88,7 +96,11 @@ util::ObjectResult<IGraphicsContext> GraphicsService::CreateGraphicsContext(cons
         }));
 #endif
 #if YMIR_PLATFORM_HAS_VULKAN
-    case Backend::Vulkan: return ConvertResult(VulkanGraphicsContext::Create({/*TODO*/}));
+    case Backend::Vulkan:
+        return ConvertResult(VulkanGraphicsContext::Create(VulkanGraphicsContextSpec{
+            .window = spec.window,
+            .deviceUUID = spec.adapter ? gfx::GetVulkanDeviceUUIDByID(*spec.adapter) : std::array<uint8, 16>{},
+        }));
 #endif
 #if YMIR_PLATFORM_HAS_METAL
     case Backend::Metal:

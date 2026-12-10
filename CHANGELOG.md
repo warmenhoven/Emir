@@ -1,10 +1,83 @@
 # Ymir changelog
 
-## Version 0.4.0
+## Version 0.4.2
 
 In development.
 
-Introduces save state file version 14.
+Introduced save state file version 18.
+
+### New features and improvements
+
+- Graphics: Added Vulkan backend. (#937; @Wunkolo)
+
+### Fixes
+
+- CD Block (HLE): Adjust Busy state triggers. Fixes black screen after certain transitions on Die Hard Arcade. (#975)
+    - Triggered on successful executions of Initialize CD System and Play Disc.
+    - No longer triggered on End Data Transfer.
+- Debugger: Fix assertion errors on SCU DSP view.
+- GameDB: Force-enable SH-2 cache emulation for Die Hard Trilogy (all regions) to fix no-boot regression.
+- GameDB: Slow down VDP1 execution speed in Dungeons and Dragons Collection to fix glitched sprites. (#820)
+- GameDB: Slow down VDP1 execution speed in NBA Jam Torunament Edition to fix partial text in main menu. (#843)
+- GameDB: Introduce game-specific flag to stall the MSH2 when the SSH2 is signaled. Fixes multiple games not booting:
+    - Another Memories (#443)
+    - Device Reign (#544)
+    - Eternal Melody
+    - Game de Seishun
+    - Ginga Eiyuu Densetsu Plus
+    - Highschool Terra Story (#347)
+    - Ishin no Arashi (#429)
+    - Kamen Rider - Sakusen File 1
+    - Machi (Demo)
+    - Magical Drop III - Toretate Zoukan-gou! (Demo)
+        - Also included in Flash SegaSaturn Vol. 17 (#565)
+    - Murakoshi Seikai no Bakuchou Nihon Rettou (#407)
+    - Ninja Jajamaru-kun - Onigiri Ninpouchou Gold (Demo)
+    - Photo Genic (#662)
+    - Roommate - Ryouko in Summer Vacation
+    - SD Gundam - GCentury S (#552)
+    - Shutsudou! Miniskirt Police (#220)
+    - Super Tempo (#142)
+    - Tennis Arena (#403)
+    - Tilk - Aoi Umi kara Kita Shoujo (#373)
+    - Yuukyuu Gensoukyoku
+    - Yuukyuu Gensoukyoku (Demo)
+    - Yuukyuu Gensoukyoku 2nd Album
+    - Yuukyuu Gensoukyoku ensemble
+    - Yuukyuu Gensoukyoku ensemble 2
+    - Yuukyuu no Kobako Official Collection (#621)
+    - Zero4 Champ DooZy-J Type-R (#354)
+- SCSP: Catch up samples before memory and register writes in threaded implementation.
+- SCSP: Fix samples being skipped when toggling debug mode or switching step granularity.
+- SCSP: Synchronize SCSP thread when receiving CDDA samples and toggling the M68K CPU.
+- SMPC: Delay INTBACK peripheral reports with acquisition timing optimization flag to the optimized response window. Fixes multiple games:
+    - NHL 98 now recognizes input. (#936)
+    - Zoku Hatsukoi Monogatari - Shuugaku Ryokou now boots. (#369)
+- VDP1: Don't introduce drawing cycle penalty when interrupting a drawing in progress. Fixes most Dark Seed II sprite glitches.
+- VDP1: Limit distorted quad timing calculations to system clipping area. Fixes VDP1 performance drops the Aborigine Forest in Shining the Holy Ark. (#922)
+- VDP1: Limit simple quad timing calculations to system clipping area. Fixes missing graphics during final Astal boss fight. (#976)
+- VDP1-SW: Fix potential infinite loop in system clipping optimization. Fixes hang in NBA Jam Tournament Edition disclaimer/warning screens.
+- VDP2: Fix inconsistent TVSTAT and HCNT register handling in save states.
+- VDP2: Force assert TVSTAT.VBLANK signal when TVMD.DISP is not asserted. Fixes Clockwork Knight 2 freezes before playing FMVs. (#729, #762)
+- VDP2-D3D12: Sync NBG2-3 vertical scroll base offset properly at the start of the frame. Fixes missing graphics on Mr. Bones' title screen.
+
+
+## Version 0.4.1
+
+Released 2026-10-18.
+
+Uses save state file version 17.
+
+### Fixes
+
+- Build: Updated DXC included with Windows builds to fix error on launch on Windows ARM systems. (#960)
+
+
+## Version 0.4.0
+
+Released 2026-10-17.
+
+Introduced save state file version 17.
 
 ### New features and improvements
 
@@ -21,28 +94,28 @@ Introduces save state file version 14.
     - The old `smpc.bin` will be automatically migrated to these files as you use IPL ROMs for each region.
 - App: Shrink embedded M PLUS U font files by removing unused glyphs, reducing binary size. (#915; @4re)
 - Build: Lower macOS version requirement to 12.0 Monterey. (#954)
-- Debugger: Added RBG0 and RBG1 line color single stack views to the VDP2 debug overlay.
-- Debugger: Added basic VDP2 registers view.
+- Debugger (SH2): Break when PC is unaligned or in an illegal area while debug tracing is enabled.
+- Debugger (VDP2): Added RBG0 and RBG1 line color single layer views to the VDP2 debug overlay.
+- Debugger (VDP2): Added basic VDP2 registers view.
 - Graphics: New graphics backend, adding support for native graphics APIs:
-    - Direct3D 11 on Windows (TBD)
     - Direct3D 12 on Windows (@StrikerX3)
-    - Vulkan on Windows and Linux (TBD)
     - Metal on macOS (#929; @SternXD)
     - SDL Renderer wherever it's supported (@StrikerX3)
+    - Vulkan and Direct3D 11 didn't make it in time for this release
 - Input: Added option to constrain mouse cursor to window in system cursor mode.
 - Input: Convert 3D Control Pad analog stick to D-Pad inputs when in digital mode.
 - Input: Graduate Virtua Gun to stable feature.
 - Input: Introduce a small amount of jitter to the Virtua Gun aim in Death Crimson. Greatly improves shot detection in the game. (#787)
 - Media: Added support for MP3 and OGG audio tracks to CUE loader. (#920; @surajrbhardwaj)
-- SH2: Interrupt recalculation microoptimizations.
+- SCSP: Threading microoptimizations -- up to 10% faster.
+- SH2: Interrupt recalculation microoptimizations -- 1-3% faster.
 - SMPC: Remove direct dependency to filesystem API for data persistence.
 - VDP1: Software renderer performance microoptimizations:
     - Do these once per command instead of per pixel:
         - Determine double density mode
         - Get references to VDP1 registers
         - Shift/mask color bank values
-- VDP1/VDP2: Hardware-accelerated rendering is now available. Supported graphics backends:
-    - Direct3D 12 on Windows (@StrikerX3)
+- VDP1/VDP2: Hardware-accelerated rendering with Direct3D 12 is now available.
 
 ### Fixes
 
@@ -51,7 +124,22 @@ Introduces save state file version 14.
 - App: Reset window geometry if it matches the bounds of a display to prevent "remember window geometry" from loading full screen coordinates.
 - Backup RAM: Fix crash when attempting to load a backup RAM cartridge with the default path.
 - Backup RAM: Remove strict language check when importing files. Fixes importing save files from Kronos's backup RAM cartridges. (#942)
+- CD Block (HLE): Adjust calculated sector sizes to requested get length.
+- CD Block (HLE): Create a dedicated scratch buffer for disc playback. Fixes crashes on replays in Virtual On - Cyber Troopers. (#246)
+- CD Block (HLE): Emulate read FIFO for all read transfers. (thanks to @celeriyacon)
+- CD Block (HLE): Get/Calculate Actual Size nuances.
+- CD Block (HLE): Handle default end of disc parameter in Play Disc. Fixes Gunbird song not resuming after pausing. (#625)
+- CD Block (HLE): Introduce Busy status when pausing playback and ending data transfers. Fixes multiple games:
+    - Amagi Shien now goes in-game. (#309)
+    - Brain Battle Q (Japan) now goes in-game. (#586)
+    - Flash SegaSaturn Vol. 29 - Langrisser V demo now plays in full. (#571) 
+    - Hebereke's Popoitto now goes in-game.
+    - Hissatsu Pachinko Collection now goes past the SEGA licensing screen and reaches in-game. (#536)
+    - Legend of K-1 - The Best Collection FMVs no longer corrupt. (#758)
+    - Magical Drop III - Toretate Zoukan-gou! now plays intro animation after Data East logo. (#464)
+    - WanChai Connection now goes in-game. (#600)
 - CD Block (HLE): Report current CD status and raise CMOK HIRQ signal when processing unimplemented commands.
+- CD Block (HLE): Report wait status when attempting to calculate actual size of more sectors than available in a partition.
 - CD Block (HLE): Read reset position flag correctly from parameters.
 - CD Block (LLE): Fix audio track playback failing for tracks 16 and higher. Fixes Virtual On - Cyber Troopers credits and the songs in certain arenas.
 - GameDB: Disable a number of game-specific hacks that are no longer required:
@@ -74,10 +162,19 @@ Introduces save state file version 14.
     - Bug Too! (#622)
     - Black/Matrix (#861)
 - Media: Don't read the Path Table past the size specified in the Volume Descriptor. Fixes CD Block HLE not able to read disc images made with some lazy patches that don't properly clean up the Path Table. (#912)
+- Media (CHD): Fix several CHD read errors. (#806, #957; @warmenhoven)
+    - Arcade Gears Vol. 2 - Gun Frontier: now boots with CD Block LLE and plays sounds in the logo screen.
+    - Elevator Action^2 - Returns: now plays music in-game with CD Block LLE.
+    - Time Bokan Series - Bokan to Ippatsu! Doronbow Kanpekiban: now plays music in-game with CD Block LLE.
+    - Sega Ages - OutRun: now properly resumes music after pausing in-game with CD Block LLE.
+- Media (CUE): Concatenate reads from composite readers. Fixes Cold Case (Homebrew) crashing when starting the game. (#626)
 - Media (CUE): Don't accumulate pre/postgaps multiple times per track. Fixes some audio track offset issues for single-BIN dumps. (#146)
 - Media (CUE): Properly compute track count on discs with sparse track numbers. Fixes audio playback on some homebrew discs that omit tracks (e.g. The Rockin'-B All Stars version 06/03/23 skips track 2).
 - Media (CUE): Use CUE sheet timestamps to compute track lengths. Fixes some audio track offset issues for single-BIN dumps. (#146)
+- SCSP: Clear slot PLFOS on reset. (thanks to @celeriyacon)
+- SCSP: Handle rare one-shot PCM bug. (thanks to @celeriyacon)
 - SCU: Allow 8-bit writes to DSP registers.
+- SCU: Ignore DMA writes to VDP1 registers. Fixes GunBlaze-S not booting. (#410)
 - Settings: Apply CD Block LLE configuration at startup. Fixes Ymir always launching with CD Block HLE mode when LLE was enabled in the settings file.
 - SMPC: Ignore SSHON command when the Slave SH2 is already enabled. Fixes multiple issues:
     - Guardian Heroes no longer gets stuck on level transitions. (#951)
@@ -86,12 +183,21 @@ Introduces save state file version 14.
     - No-appointment Gals Olympos now goes in-game.
     - Ten Pin Alley now goes in-game.
     - UEFA Euro 96 - England now goes in-game. (#486)
+- SMPC: Reserved SR bits in INTBACK status reports are all set. (thanks to @celeriyacon)
+- SMPC: Tweak processing time for INTBACK. Fixes Assault Rigs no-boot regression.
+- SMPC: Tweak response delay for most commands to allow more games to boot:
+    - Destruction Derby (Europe)
+    - Fighting Vipers (Japan) (Rev A)
+    - Fist (Japan)
+    - Idol Mahjong - Final Romance R (Japan) and its Kisekae Discs
 - SMPC: Update peripheral PDR1/2 registers when reading and when updating EXLE. Fixes many cases of games not recognizing Virtua Gun inputs or missing shots. (#787)
-- VDP1: Don't clear COPR when beginning a new VDP1 frame. Fixes lockups in Alone in the Dark - Alone in the Dark - One-Eyed Jack's Revenge. (#938)
+- VDP1: Don't clear COPR when beginning a new VDP1 frame. Fixes lockups in Alone in the Dark - One-Eyed Jack's Revenge. (#938)
 - VDP1: Don't sync VDP1 FBRAM on debug reads. Fixes deadlock when viewing the framebuffer area in a memory viewer window.
 - VDP1: Force-align MSB write to 16-bit addresses when writing pixels with MSB enabled. Fixes deselected menu options being fully painted in black in Derby Analyst. (#587)
 - VDP1: Textured sprites with CMDSIZE.H=0 never fetch additional texels. Fixes glitched graphics in the scorecard of the shooting range in Policenauts.
-- VDP1-SW: Write back FBRAM writes from VDP1 renderer thread. Fixes glitched title screen in Waialae no Kiseki - Extra 36 Holes when using threaded VDP1 rendering. (#898)
+- VDP1: Various VDP1 reset fixes. (thanks to @celeriyacon)
+- VDP1-SW: Write back FBRAM writes from VDP1 renderer thread. Fixes glitched title screen in Waialae no Kiseki - Extra 36 Holes and other golf games sharing the same engine when using threaded VDP1 rendering. (#898)
+- VDP2: Allow 8-bit register reads and writes. Fixes crash after defeating second boss of DoDonPachi. (#640)
 - VDP2: Avoid unintentional side effects on VDP2 EXTEN register when saving states. Fixes camera angles in Digital Dance Mix Vol. 1 - Namie Amuro.
 - VDP2: Disable color gradation if color RAM mode is not 0. Fixes the fog effect in The River of Dreams level in Astal. (#927)
 - VDP2: Fix coordinate latching on external latches. Fixes various Virtua Gun shot offset errors. (#787)
@@ -99,6 +205,7 @@ Introduces save state file version 14.
 - VDP2: Restrict color calculations in certain video modes. Fixes Sound Test screen text blending in with the background in Dark Savior.
     - In high resolution modes with color RAM modes other than 0, color calculations can only be applied on top of RGB layers, but not palette layers.
 - VDP2-SW: Fix out of bounds access when the display resolution is changed mid-frame while drawing an RBG.
+- VDP2-SW: Fix race condition reading VDP1 TVMR on VDP2 thread. Fixes single frame glitch in Virtua Fighter 2 after selecting characters.
 - VDP2-SW: Stop updating LNCL/BACK screen once DISP is disabled for the remainder of the frame.
 
 

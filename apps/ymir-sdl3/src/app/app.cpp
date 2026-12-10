@@ -150,7 +150,7 @@ static void ShowStartupFailure(fmt::format_string<TArgs...> fmt, TArgs &&...args
 }
 
 App::App()
-    : m_graphicsService(m_settings)
+    : m_graphicsService(m_context, m_settings)
     , m_saveStateService(m_context, m_settings)
     , m_midiService(m_context.serviceLocator)
     , m_settings(m_context)
@@ -783,6 +783,9 @@ void App::RunEmulator() {
         SDL_SetNumberProperty(windowProps, SDL_PROP_WINDOW_CREATE_Y_NUMBER, windowY);
         SDL_SetBooleanProperty(windowProps, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
         SDL_SetBooleanProperty(windowProps, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, settings.video.fullScreen.Get());
+#if YMIR_PLATFORM_HAS_VULKAN
+        SDL_SetBooleanProperty(windowProps, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+#endif
     }
 
     screen.window = SDL_CreateWindowWithProperties(windowProps);
@@ -806,6 +809,8 @@ void App::RunEmulator() {
 
     // ---------------------------------
     // Create graphics backend
+
+    ScopeGuard sgDeinitVideo{[&] { m_graphicsService.DestroyGraphicsContext(); }};
 
     gfx::PresentMode presentMode = gfx::PresentMode::VSync;
     {
@@ -1222,14 +1227,17 @@ void App::RunEmulator() {
         {&m_context, [](const debug::DebugBreakInfo &info, void *ctx) {
              auto &sharedCtx = *static_cast<SharedContext *>(ctx);
              sharedCtx.EnqueueEvent(events::emu::SetPaused(true));
+
+             using enum debug::DebugBreakInfo::Event;
+
              switch (info.event) {
-                 using enum debug::DebugBreakInfo::Event;
              case SH2Breakpoint: //
                  sharedCtx.DisplayMessage(fmt::format("{}SH2 breakpoint hit at {:08X}",
                                                       (info.details.sh2Breakpoint.master ? 'M' : 'S'),
                                                       info.details.sh2Breakpoint.pc));
                  sharedCtx.EnqueueEvent(events::gui::OpenSH2DebuggerWindow(info.details.sh2Breakpoint.master, true));
                  break;
+
              case SH2Watchpoint: //
              {
                  const auto &wtptInfo = info.details.sh2Watchpoint;
@@ -1268,7 +1276,20 @@ void App::RunEmulator() {
                  sharedCtx.EnqueueEvent(events::gui::OpenSH2DebuggerWindow(wtptInfo.master, true));
                  break;
              }
-             default: sharedCtx.DisplayMessage("Paused due to a debug break event"); break;
+
+             case SH2IllegalPC: //
+                 sharedCtx.DisplayMessage(fmt::format("{}SH2 hit illegal PC at {:08X}",
+                                                      (info.details.sh2IllegalPC.master ? 'M' : 'S'),
+                                                      info.details.sh2IllegalPC.pc));
+                 sharedCtx.EnqueueEvent(events::gui::OpenSH2DebuggerWindow(info.details.sh2IllegalPC.master, true));
+                 break;
+
+             case SH2UnalignedPC: //
+                 sharedCtx.DisplayMessage(fmt::format("{}SH2 hit unaligned PC at {:08X}",
+                                                      (info.details.sh2UnalignedPC.master ? 'M' : 'S'),
+                                                      info.details.sh2UnalignedPC.pc));
+                 sharedCtx.EnqueueEvent(events::gui::OpenSH2DebuggerWindow(info.details.sh2UnalignedPC.master, true));
+                 break;
              }
          }});
 
@@ -1368,7 +1389,7 @@ void App::RunEmulator() {
         // Configure video sync
         const bool fullScreen = settings.video.fullScreen;
         const bool videoSync =
-            !vdp.GetRenderer().IsHardwareRenderer() && // TODO: fix video sync with hardware renderers
+            //! vdp.GetRenderer().IsHardwareRenderer() && // TODO: fix video sync with hardware renderers
             (fullScreen ? settings.video.syncInFullscreenMode : settings.video.syncInWindowedMode);
         screen.videoSync = videoSync && !m_context.paused && m_context.emuSpeed.limitSpeed;
 
@@ -1692,6 +1713,14 @@ void App::RunEmulator() {
                     m_displayService.PersistWindowGeometry();
                 }
                 break;
+            case SDL_EVENT_WINDOW_MAXIMIZED:
+            case SDL_EVENT_WINDOW_RESTORED:
+                // Get window size
+                int width, height;
+                SDL_GetWindowSize(screen.window, &width, &height);
+                m_graphicsService.ResizeFramebuffer(width, height);
+                break;
+            case SDL_EVENT_WINDOW_MINIMIZED:
             case SDL_EVENT_WINDOW_RESIZED:
                 m_graphicsService.ResizeFramebuffer(evt.window.data1, evt.window.data2);
                 [[fallthrough]];

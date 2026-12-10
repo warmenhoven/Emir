@@ -27,8 +27,6 @@ static const uint interlaceMode = BitExtract(g_commonParams.displayParams, 2, 2)
 static const uint oddField = BitExtract(g_commonParams.displayParams, 4, 1);
 static const bool exclusiveMonitor = BitTest(g_commonParams.displayParams, 5);
 static const bool hiResH = BitTest(g_commonParams.displayParams, 8);
-static const bool dblInterlaceEnable = BitTest(g_commonParams.displayParams, 15);
-static const bool dblInterlaceDrawLine = BitTest(g_commonParams.displayParams, 16);
 
 static const bool rotate = BitTest(g_commonParams.spriteParams, 0);
 static const bool pixel8Bits = BitTest(g_commonParams.spriteParams, 1);
@@ -55,6 +53,14 @@ static const uint kVDP1MeshFBOffset = kVDP1FBRAMSize * 2 * 2;
 // ---------------------------------------------------------------------------------------------------------------------
 // Utilities
 
+uint GetY(uint y) {
+    if (!deinterlace && interlaceMode >= kInterlaceModeSingleDensity && !exclusiveMonitor) {
+        return (y << 1) | oddField;
+    } else {
+        return y;
+    }
+}
+
 uint ReadSprite8(uint address, uint field) {
     address += kSpriteFBBaseOffset + field * kDeinterlaceFBBaseOffset;
     return BitExtract(g_spriteFB.Load(address & ~3), (address & 3) * 8, 8);
@@ -73,13 +79,12 @@ uint ReadMesh16(uint address, uint field) {
     return ReadSprite16(kVDP1MeshFBOffset + address, field);
 }
 
-uint GetY(uint y) {
-    const bool interlaced = interlaceMode >= 2;
-    if (!deinterlace && interlaced && !exclusiveMonitor) {
-        return (y << 1) | oddField;
-    } else {
-        return y;
-    }
+uint ReadVRAM16(uint address) {
+    return Read16(g_vram, address & 0x7FFFE);
+}
+
+uint ReadVRAM32(uint address) {
+    return Read32(g_vram, address & 0x7FFFC);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -109,8 +114,8 @@ bool InsideWindow(GlobalWindowParams window, bool invert, uint2 pos) {
     // Read line window if enabled
     if (window.lineWindowTableEnable) {
         const uint address = window.lineWindowTableAddress + pos.y * 4;
-        start.x = Read16(g_vram, address + 0);
-        end.x = Read16(g_vram, address + 2);
+        start.x = ReadVRAM16(address + 0);
+        end.x = ReadVRAM16(address + 2);
     }
 
     start.x = SignExtend(start.x, 16);
@@ -192,14 +197,14 @@ bool InsideWindows(uint2 pos) {
 uint2 CalcRotationSpriteCoordinates(uint2 pos) {
     const RotParamBase base = g_rotParamBases[pos.y];
 
-    const int Xst = SignExtend(Read32(g_vram, base.tableAddress + 0x00) >> 6, 23);
-    const int Yst = SignExtend(Read32(g_vram, base.tableAddress + 0x04) >> 6, 23);
+    const int Xst = SignExtend(ReadVRAM32(base.tableAddress + 0x00) >> 6, 23);
+    const int Yst = SignExtend(ReadVRAM32(base.tableAddress + 0x04) >> 6, 23);
 
-    const int deltaXst = SignExtend(Read32(g_vram, base.tableAddress + 0x0C) >> 6, 13);
-    const int deltaYst = SignExtend(Read32(g_vram, base.tableAddress + 0x10) >> 6, 13);
+    const int deltaXst = SignExtend(ReadVRAM32(base.tableAddress + 0x0C) >> 6, 13);
+    const int deltaYst = SignExtend(ReadVRAM32(base.tableAddress + 0x10) >> 6, 13);
 
-    const int deltaX = SignExtend(Read32(g_vram, base.tableAddress + 0x14) >> 6, 13);
-    const int deltaY = SignExtend(Read32(g_vram, base.tableAddress + 0x18) >> 6, 13);
+    const int deltaX = SignExtend(ReadVRAM32(base.tableAddress + 0x14) >> 6, 13);
+    const int deltaY = SignExtend(ReadVRAM32(base.tableAddress + 0x18) >> 6, 13);
 
     // Current sprite coordinates (13.10)
     // 10 + 0*10 + 0*10 = 10 + 10 + 10 = 10 frac bits
@@ -252,6 +257,31 @@ SpriteData FetchSpriteData(uint fbAddr, uint field, bool meshLayer) {
     }
 
     // Sprite types 0-7 are 16-bit, 8-15 are 8-bit
+    //  type |15  14  13  12  11  10   9   8   7   6   5   4   3   2   1   0|
+    //    0  |PR1-0  |CC2-0      |DC10-0                                    |
+    //    1  |PR2-0      |CC1-0  |DC10-0                                    |
+    //    2  |SD |PR0|CC2-0      |DC10-0                                    |
+    //    3  |SD |PR1-0  |CC1-0  |DC10-0                                    |
+    //    4  |SD |PR1-0  |CC2-0      |DC9-0                                 |
+    //    5  |SD |PR2-0      |CC0|DC10-0                                    |
+    //    6  |SD |PR2-0      |CC1-0  |DC9-0                                 |
+    //    7  |SD |PR2-0      |CC2-0      |DC8-0                             |
+    //  type                                 | 7   6   5   4   3   2   1   0|
+    //    8                                  |PR0|DC6-0                     |
+    //    9                                  |PR0|CC0|DC5-0                 |
+    //    A                                  |PR1-0  |DC5-0                 |
+    //    B                                  |CC1-0  |DC5-0                 |
+    //    C                                  |SP0|DC6-0                     |
+    //    D                                  |SP0|SC0|DC5-0                 |
+    //    E                                  |SP1-0  |DC5-0                 |
+    //    F                                  |SC1-0  |DC5-0                 |
+    //
+    // SD: shadow/sprite window
+    // PR: priority
+    // CC: color calculation ratio
+    // DC: dot color data
+    // SP: shared PR+DC
+    // SC: shared CC+DC
 
     SpriteData data;
     switch (type) {
@@ -266,7 +296,7 @@ SpriteData FetchSpriteData(uint fbAddr, uint field, bool meshLayer) {
         case 0x1:
             data.colorData = BitExtract(rawData, 0, 11);
             data.colorCalcRatio = BitExtract(rawData, 11, 2);
-            data.priority = BitExtract(rawData, 13, 33);
+            data.priority = BitExtract(rawData, 13, 3);
             data.shadowOrWindow = false;
             data.special = GetSpecialPattern(rawData, 11);
             break;
@@ -427,7 +457,7 @@ SpriteOutput DrawSprite(uint2 pos, uint2 outPos, uint index) {
     }
     const uint fbAddr = spritePos.x + spritePos.y * fbSize.x;
 
-    if (InsideWindows(pos)) {
+    if (InsideWindows(outPos)) {
         return output;
     }
 
