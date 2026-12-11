@@ -151,19 +151,6 @@ if (Ymir_ENABLE_LIBRETRO)
 endif ()
 
 ## Include third-party libraries
-# Switch 2 (libounce) has no sys/mman.h: mio, which maps disc images and
-# backup RAM, gets the one in apps/ymir-libretro/switch2 (files read into
-# memory), whose functions the libretro core links in
-if (NINTENDO_SWITCH2)
-    include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/apps/ymir-libretro/switch2/include)
-    # libounce is POSIX enough: concurrentqueue takes its semaphores (and other
-    # vendored code its POSIX paths) only on __unix__, which its GCC leaves out
-    add_compile_definitions(__unix__=1)
-    # the software VDP renderer's NEON code mixes vector types, which Clang
-    # and MSVC accept but GCC only with this
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-flax-vector-conversions>)
-endif ()
-
 add_subdirectory(vendor)
 
 ## Configure PGO (apply after vendor so third-party libs don't inherit flags)

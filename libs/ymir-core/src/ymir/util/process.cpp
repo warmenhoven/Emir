@@ -57,8 +57,6 @@ void BoostCurrentProcessPriority(bool boost) {
     } else {
         SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     }
-#elif defined(__SWITCH2__)
-    (void)boost; // libounce has no process priorities
 #else
     if (boost) {
         setpriority(PRIO_PROCESS, getpid(), -20);
@@ -76,8 +74,6 @@ void BoostCurrentThreadPriority(bool boost) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     }
     SetThreadPriorityBoost(GetCurrentThread(), FALSE);
-#elif defined(__SWITCH2__)
-    (void)boost; // nor pthread scheduling parameters
 #else
     int policy;
     struct sched_param param;
