@@ -9,9 +9,6 @@
   variables:
     CORENAME: ymir
     EXTRA_PATH: apps/ymir-libretro
-    # CORE_ARCH_ARGS is filled in per-arch (e.g. AVX2 on x86_64). Default empty
-    # so non-x86_64 jobs don't pick up x86-only flags.
-    CORE_ARCH_ARGS: ""
     # Ymir_ENABLE_LIBRETRO forces Ymir_LIBRARY_ONLY, which already excludes the
     # apps, tests and app-only vendored deps. Ymir_ENABLE_GPU_API=OFF drops the
     # hardware renderers and their shader toolchain (DXC, spirv-cross, WIL),
@@ -20,7 +17,6 @@
       -DYmir_ENABLE_LIBRETRO=ON
       -DYmir_DEV_BUILD=OFF
       -DYmir_ENABLE_GPU_API=OFF
-      $CORE_ARCH_ARGS
     GIT_SUBMODULE_STRATEGY: recursive
 
 # Inclusion templates, required for the build to work
@@ -77,7 +73,6 @@ libretro-build-windows-x64:
   image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-mxe-win-cross-cores:gcc12
   variables:
     CMAKE: x86_64-w64-mingw32.clang-cmake
-    CORE_ARCH_ARGS: "-DYmir_AVX2=ON"
 
 # Linux 64-bit
 libretro-build-linux-x64:
@@ -88,7 +83,28 @@ libretro-build-linux-x64:
   variables:
     CC: /usr/bin/gcc-12
     CXX: /usr/bin/g++-12
-    CORE_ARCH_ARGS: "-DYmir_AVX2=ON"
+
+# Linux aarch64
+libretro-build-linux-aarch64:
+  extends:
+    - .libretro-linux-cmake-aarch64
+    - .core-defs
+  variables:
+    CC: /usr/bin/gcc-12
+    CXX: /usr/bin/g++-12
+    CMAKE_BOOTSTRAP_VERSION: "3.31.6"
+  before_script:
+    # Same as the template's before_script, which this job replaces.
+    - export NUMPROC=$(($(nproc)/5))
+    - if builtin type -P ccache &> /dev/null; then ccache -V &> /dev/null; fi
+    # The aarch64 image ships CMake 3.25 (the newest Kitware publishes for
+    # bionic) but Ymir needs 3.28+. Upstream's own aarch64 build only requires
+    # glibc 2.17 and bundles its libstdc++, so it runs on this image as-is.
+    - CMAKE_DIR=cmake-$CMAKE_BOOTSTRAP_VERSION-linux-aarch64
+    - wget -q -O /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v$CMAKE_BOOTSTRAP_VERSION/$CMAKE_DIR.tar.gz
+    - tar -xzf /tmp/cmake.tar.gz -C /tmp
+    - export PATH=/tmp/$CMAKE_DIR/bin:$PATH
+    - cmake --version
 
 # MacOS 64-bit
 libretro-build-osx-x64:
@@ -99,7 +115,6 @@ libretro-build-osx-x64:
     - .core-defs
   variables:
     MACOSX_DEPLOYMENT_TARGET: "11.0"
-    CORE_ARCH_ARGS: "-DYmir_AVX2=ON"
 
 # MacOS ARM 64-bit
 libretro-build-osx-arm64:
@@ -125,7 +140,6 @@ android-x86_64:
     - .core-defs
   variables:
     NDK_ROOT: /android-sdk-linux/ndk/26.2.11394342
-    CORE_ARCH_ARGS: "-DYmir_AVX2=ON"
 
 # iOS
 libretro-build-ios-arm64:
