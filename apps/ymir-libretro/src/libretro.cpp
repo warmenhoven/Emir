@@ -144,11 +144,11 @@ static struct retro_core_option_v2_definition option_definitions[] = {
         nullptr,
         "system",
         {
-            {"enabled", nullptr},
             {"disabled", nullptr},
+            {"enabled", nullptr},
             {nullptr, nullptr},
         },
-        "enabled",
+        "disabled",
     },
     {
         "ymir_backup_cart_size",
@@ -948,7 +948,7 @@ static void configure_cartridge(const ymir::db::GameInfo *game_info) {
             insert_backup_cartridge();
             break;
         case ymir::db::Cartridge::None:
-            if (get_variable("ymir_auto_backup_cart") != "disabled")
+            if (get_variable("ymir_auto_backup_cart") == "enabled")
                 insert_backup_cartridge();
             break;
         default:
