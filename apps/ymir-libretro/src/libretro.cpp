@@ -1123,8 +1123,13 @@ static bool load_persistent_smpc_data(const std::string &path, ymir::smpc::Persi
     return true;
 }
 
+// smpc.bin is a console setting, not a save: it lives in the system directory.
+static std::string smpc_data_dir() {
+    return core.system_dir.empty() ? core.save_dir : core.system_dir;
+}
+
 static void save_persistent_smpc_data(const ymir::smpc::PersistentSMPCData &data, void *) {
-    if (core.save_dir.empty())
+    if (smpc_data_dir().empty())
         return;
 
     std::ostringstream out{std::ios::binary};
@@ -1142,7 +1147,7 @@ static void save_persistent_smpc_data(const ymir::smpc::PersistentSMPCData &data
     out.write(reinterpret_cast<const char *>(&rtc_timestamp), sizeof(rtc_timestamp));
 
     const std::string bytes = out.str();
-    vfs::WriteFile(vfs::Join(core.save_dir, "smpc.bin"),
+    vfs::WriteFile(vfs::Join(smpc_data_dir(), "smpc.bin"),
                    std::span(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()));
 }
 
@@ -1478,9 +1483,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     }
 
     // Load SMPC persistent data (RTC, language, area code) before hard reset
-    if (!core.save_dir.empty()) {
+    if (!smpc_data_dir().empty()) {
         ymir::smpc::PersistentSMPCData smpc_data{};
-        if (load_persistent_smpc_data(vfs::Join(core.save_dir, "smpc.bin"), smpc_data)) {
+        // Falls back to the save directory, where earlier versions kept the file
+        if (load_persistent_smpc_data(vfs::Join(smpc_data_dir(), "smpc.bin"), smpc_data) ||
+            (!core.save_dir.empty() && load_persistent_smpc_data(vfs::Join(core.save_dir, "smpc.bin"), smpc_data))) {
             core.saturn->SMPC.LoadPersistentData(smpc_data);
         }
         core.saturn->SMPC.SetPersistDataCallback({nullptr, save_persistent_smpc_data});
