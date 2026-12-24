@@ -1373,7 +1373,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     // Register audio callback
     core.saturn->SCSP.SetSampleCallback({on_audio_sample});
 
-    // Connect controllers and register input callbacks
+    // Connect controllers and register input callbacks. The device chosen for the previous
+    // game must not outlive it: the frontend sets it again when it differs from a control pad.
+    core.port_device[0] = core.port_device[1] = RETRO_DEVICE_JOYPAD;
     core.saturn->SMPC.GetPeripheralPort1().ConnectControlPad();
     core.saturn->SMPC.GetPeripheralPort1().SetPeripheralReportCallback(make_peripheral_cb(0));
 
