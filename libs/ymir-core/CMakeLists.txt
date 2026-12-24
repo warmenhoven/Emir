@@ -412,7 +412,7 @@ if (Vulkan_FOUND)
             include/ymir/gpu/vulkan/vulkan_memory.hpp
             include/ymir/gpu/vulkan/vulkan_swap_chain.hpp
             include/ymir/gpu/vulkan/vulkan_synchronization.hpp
-			
+
 			PRIVATE
             src/ymir/gpu/vulkan/vulkan_api.cpp
             src/ymir/gpu/vulkan/vulkan_debug.cpp
@@ -573,8 +573,9 @@ endif ()
 if (Vulkan_FOUND)
     message(STATUS "Adding Vulkan to ymir-core")
     target_link_libraries(ymir-core PRIVATE
-        Vulkan::Vulkan
+        Vulkan::Headers
         Vulkan::SPIRV-Tools
+        volk::volk
     )
 endif ()
 
